@@ -206,7 +206,8 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 val json = wifiDiagnostics.exportJson(
                     wifiPreferences.getString("host", null),
-                    !wifiPreferences.getString("token", null).isNullOrBlank()
+                    !wifiPreferences.getString("token", null).isNullOrBlank(),
+                    wifiPreferences.getBoolean("token_rejected", false)
                 )
                 contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(json) }
                     ?: error("JSON dosyası yazılamadı.")
