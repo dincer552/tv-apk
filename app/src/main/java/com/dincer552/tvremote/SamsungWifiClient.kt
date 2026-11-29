@@ -1,6 +1,7 @@
 package com.dincer552.tvremote
 
 import android.content.Context
+import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.SystemClock
 import okhttp3.OkHttpClient
@@ -55,18 +56,17 @@ class SamsungWifiClient(
         override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) = Unit
         override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
     }
-    private val http = OkHttpClient.Builder()
-        .sslSocketFactory(
-            SSLContext.getInstance("TLS").apply { init(null, arrayOf(trustManager), SecureRandom()) }.socketFactory,
-            trustManager
-        )
+    private val sslSocketFactory = SSLContext.getInstance("TLS")
+        .apply { init(null, arrayOf(trustManager), SecureRandom()) }.socketFactory
+    // Per-attempt clients share dispatchers/pools but bind to the exact Android Wi-Fi Network.
+    private val remoteHttpBase = OkHttpClient.Builder()
+        .sslSocketFactory(sslSocketFactory, trustManager)
         .hostnameVerifier { _, _ -> true }
         .connectTimeout(5, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
-
-    private val infoHttp = OkHttpClient.Builder()
+    private val infoHttpBase = OkHttpClient.Builder()
         .connectTimeout(2, TimeUnit.SECONDS)
         .readTimeout(2, TimeUnit.SECONDS)
         .callTimeout(3, TimeUnit.SECONDS)
@@ -83,6 +83,9 @@ class SamsungWifiClient(
     @Volatile private var handshakeTask: ScheduledFuture<*>? = null
     @Volatile private var closed = false
     @Volatile private var connectedAtMs = 0L
+    @Volatile private var socketOpenedAtMs = 0L
+    @Volatile private var reconnectPending = false
+    private val attemptCounter = AtomicLong(0)
 
     fun connect(ip: String, savedToken: String?) {
         val cleanIp = ip.trim()
@@ -116,7 +119,9 @@ class SamsungWifiClient(
         token = cleanToken
         approved = cleanToken != null
         retryCount = 0
+        reconnectPending = false
         connectedAtMs = 0L
+        socketOpenedAtMs = 0L
 
         log(
             "connect_requested",
@@ -136,20 +141,41 @@ class SamsungWifiClient(
         scheduler.execute {
             if (!isCurrent(generation)) return@execute
             val currentHost = host ?: return@execute
+            val wifiNetwork = diagnostics.currentWifiNetwork()
+            if (wifiNetwork == null) {
+                log("connect_waiting_for_wifi", "WARN",
+                    "Yerel Wi-Fi ağı henüz hazır değil; TV bağlantısı mobil veri üzerinden denenmedi.",
+                    host = currentHost, session = generation, attempt = retryCount + 1,
+                    tokenPresent = !token.isNullOrBlank(), details = networkDetails())
+                if (approved) scheduleReconnect(generation, "TV'nin bulunduğu Wi-Fi ağı henüz kullanılamıyor.")
+                else publishState(SamsungWifiState.Failed("Telefonun Wi-Fi bağlantısı hazır değil. Aynı yerel ağa bağlanıp tekrar dene."))
+                return@execute
+            }
+            val attemptId = attemptCounter.incrementAndGet()
+            val remoteHttp = remoteHttpBase.newBuilder().socketFactory(wifiNetwork.socketFactory).build()
+            val infoHttp = infoHttpBase.newBuilder().socketFactory(wifiNetwork.socketFactory).build()
             log(
                 "attempt_started",
                 "INFO",
-                "WebSocket bağlantı denemesi başladı.",
+                "WebSocket bağlantı denemesi başladı; soket doğrudan Wi-Fi ağına bağlandı.",
                 host = currentHost,
                 session = generation,
                 attempt = retryCount + 1,
                 tokenPresent = !token.isNullOrBlank(),
-                details = JSONObject().put("webSocketPort", 8002).put("tls", true).put("network", networkDetails())
+                details = JSONObject()
+                    .put("attemptId", attemptId)
+                    .put("webSocketPort", 8002)
+                    .put("infoPort", 8001)
+                    .put("tls", true)
+                    .put("networkBound", true)
+                    .put("wifiNetwork", wifiNetwork.toString())
+                    .put("wifiNetworkHandle", wifiNetwork.networkHandle)
+                    .put("network", networkDetails())
             )
 
             // TV metadata is diagnostic only. Port 8001 failing must not prevent the
             // actual remote-control WebSocket on port 8002 from being attempted.
-            val info = fetchTvInfo(currentHost, generation)
+            val info = fetchTvInfo(currentHost, generation, attemptId, infoHttp)
             if (!isCurrent(generation)) return@execute
             onTvInfo(info)
 
@@ -160,12 +186,13 @@ class SamsungWifiClient(
             // Never write the URL to diagnostics: the query string contains the pairing token.
             val request = Request.Builder().url(url).build()
             try {
-                socket = http.newWebSocket(request, object : WebSocketListener() {
+                socket = remoteHttp.newWebSocket(request, object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
                         if (!isCurrent(generation)) {
                             webSocket.close(1000, "stale session")
                             return
                         }
+                        socketOpenedAtMs = SystemClock.elapsedRealtime()
                         log(
                             "websocket_open",
                             "INFO",
@@ -175,9 +202,14 @@ class SamsungWifiClient(
                             attempt = retryCount + 1,
                             tokenPresent = !token.isNullOrBlank(),
                             details = JSONObject()
+                                .put("attemptId", attemptId)
                                 .put("httpCode", response.code)
                                 .put("protocol", response.protocol.toString())
                                 .put("tokenSent", approved)
+                                .put("tlsVersion", response.handshake?.tlsVersion?.javaName ?: JSONObject.NULL)
+                                .put("cipherSuite", response.handshake?.cipherSuite?.javaName ?: JSONObject.NULL)
+                                .put("networkBound", true)
+                                .put("wifiNetwork", wifiNetwork.toString())
                         )
                         if (approved) {
                             publishState(SamsungWifiState.Connecting)
@@ -197,6 +229,7 @@ class SamsungWifiClient(
                                     // Do not clear token here. A delayed TV response or
                                     // temporary network stall is not proof of revocation.
                                     webSocket.close(4000, "Samsung channel handshake timeout")
+                                    scheduleReconnect(generation, "Samsung kanal onayı 25 saniyede gelmedi.")
                                 }
                             }, 25, TimeUnit.SECONDS)
                         } else {
@@ -226,6 +259,8 @@ class SamsungWifiClient(
                             "ms.channel.connect" -> {
                                 handshakeTask?.cancel(false)
                                 retryTask?.cancel(false)
+                                retryTask = null
+                                reconnectPending = false
                                 retryCount = 0
                                 val newToken = json.optJSONObject("data")?.optString("token").orEmpty()
                                 val previousToken = token
@@ -248,6 +283,7 @@ class SamsungWifiClient(
                                     approved = true
                                 }
                                 connectedAtMs = SystemClock.elapsedRealtime()
+                                val handshakeDuration = if (socketOpenedAtMs > 0L) connectedAtMs - socketOpenedAtMs else -1L
                                 log(
                                     "channel_connected",
                                     "INFO",
@@ -259,6 +295,8 @@ class SamsungWifiClient(
                                         .put("tokenReceived", newToken.isNotBlank())
                                         .put("tokenRotated", tokenRotated)
                                         .put("previousTokenPresent", previousToken != null)
+                                        .put("attemptId", attemptId)
+                                        .put("webSocketToChannelMs", handshakeDuration)
                                         .put("clientName", "TV Kumanda")
                                         .put("network", networkDetails())
                                 )
@@ -269,9 +307,16 @@ class SamsungWifiClient(
                             }
                             "ms.channel.timeOut" -> {
                                 log("tv_channel_timeout", "WARN", "TV ms.channel.timeOut olayı gönderdi.",
-                                    host = currentHost, session = generation, tokenPresent = !token.isNullOrBlank())
+                                    host = currentHost, session = generation, attempt = retryCount + 1,
+                                    tokenPresent = !token.isNullOrBlank(),
+                                    details = JSONObject()
+                                        .put("attemptId", attemptId)
+                                        .put("messageTopLevelKeys", json.keys().asSequence().toList())
+                                        .put("dataKeys", json.optJSONObject("data")?.keys()?.asSequence()?.toList() ?: emptyList())
+                                        .put("network", networkDetails()))
                                 if (approved) {
                                     scheduleReconnect(generation, "TV kanal zaman aşımı bildirdi.")
+                                    webSocket.close(4001, "Samsung channel timeout")
                                 } else {
                                     invalidateSession(generation)
                                     publishState(SamsungWifiState.Failed("TV eşleştirme isteğinin süresi doldu. Yeniden bağlanıp TV'de İzin Ver seç."))
@@ -326,7 +371,18 @@ class SamsungWifiClient(
                             attempt = retryCount + 1,
                             tokenPresent = !token.isNullOrBlank(),
                             details = WifiDiagnostics.exceptionDetails(t)
+                                .put("attemptId", attemptId)
                                 .put("httpCode", httpCode ?: JSONObject.NULL)
+                                .put("responseProtocol", response?.protocol?.toString() ?: JSONObject.NULL)
+                                .put("responseMessage", response?.message ?: JSONObject.NULL)
+                                .put("responseHeaders", JSONObject().apply {
+                                    listOf("server", "date", "content-type", "connection", "upgrade").forEach { header ->
+                                        response?.header(header)?.let { put(header, it.take(160)) }
+                                    }
+                                })
+                                .put("peerReservedCloseCode1005", t.message.orEmpty().contains("1005"))
+                                .put("networkBound", true)
+                                .put("wifiNetwork", wifiNetwork.toString())
                                 .put("network", networkDetails())
                                 .put("tokenWasSent", approved)
                         )
@@ -354,6 +410,8 @@ class SamsungWifiClient(
                                 .put("closeCode", code)
                                 .put("closeReason", reason.take(180))
                                 .put("connectedDurationMs", duration)
+                                .put("webSocketOpenDurationMs", if (socketOpenedAtMs > 0L) SystemClock.elapsedRealtime() - socketOpenedAtMs else JSONObject.NULL)
+                                .put("attemptId", attemptId)
                                 .put("wasAuthorized", approved)
                         )
                         if (approved) {
@@ -404,7 +462,17 @@ class SamsungWifiClient(
             }
             return
         }
+        if (reconnectPending) {
+            log("reconnect_duplicate_suppressed", "DEBUG",
+                "Aynı bağlantı hatası için ikinci bir yeniden deneme isteği engellendi.",
+                host = host, session = generation, attempt = retryCount,
+                tokenPresent = !token.isNullOrBlank(),
+                details = JSONObject().put("reason", reason))
+            return
+        }
+        reconnectPending = true
         retryCount += 1
+        val scheduledAttempt = retryCount
         val delay = when (retryCount) {
             1 -> 2
             2 -> 4
@@ -418,16 +486,23 @@ class SamsungWifiClient(
             "Aynı TV token'ı korunarak yeniden bağlantı planlandı.",
             host = host,
             session = generation,
-            attempt = retryCount,
+            attempt = scheduledAttempt,
             tokenPresent = true,
-            details = JSONObject().put("delaySeconds", delay).put("reason", reason).put("network", networkDetails())
+            details = JSONObject().put("delaySeconds", delay).put("reason", reason)
+                .put("scheduledAtElapsedMs", SystemClock.elapsedRealtime())
+                .put("wifiAvailable", diagnostics.currentWifiNetwork() != null)
+                .put("network", networkDetails())
         )
         publishState(SamsungWifiState.Reconnecting(retryCount, delay, reason))
         retryTask?.cancel(false)
         retryTask = scheduler.schedule({
+            reconnectPending = false
+            retryTask = null
             if (isCurrent(generation) && approved) {
                 log("reconnect_attempt", "INFO", "Otomatik yeniden bağlantı denemesi başladı.",
-                    host = host, session = generation, attempt = retryCount, tokenPresent = true)
+                    host = host, session = generation, attempt = scheduledAttempt, tokenPresent = true,
+                    details = JSONObject().put("actualStartElapsedMs", SystemClock.elapsedRealtime())
+                        .put("delaySeconds", delay).put("wifiAvailable", diagnostics.currentWifiNetwork() != null))
                 attemptConnect(generation)
             }
         }, delay.toLong(), TimeUnit.SECONDS)
@@ -446,7 +521,7 @@ class SamsungWifiClient(
         if (ws == null || !approved) {
             log("key_send_blocked", "WARN", "Tuş komutu gönderilemedi; WebSocket bağlı veya yetkili değil.",
                 host = host, session = sessionId.get(), tokenPresent = !token.isNullOrBlank(),
-                details = JSONObject().put("key", code).put("socketPresent", ws != null).put("authorized", approved))
+                details = JSONObject().put("keyCodeLength", code.length).put("socketPresent", ws != null).put("authorized", approved))
             return false
         }
         val params = JSONObject()
@@ -459,7 +534,7 @@ class SamsungWifiClient(
         if (!sent) {
             log("key_send_failed", "WARN", "OkHttp WebSocket send() false döndürdü.",
                 host = host, session = sessionId.get(), tokenPresent = !token.isNullOrBlank(),
-                details = JSONObject().put("key", code))
+                details = JSONObject().put("keyCodeLength", code.length))
             scheduleReconnect(sessionId.get(), "Komut gönderilemedi; WebSocket hazır değil.")
         }
         return sent
@@ -496,26 +571,30 @@ class SamsungWifiClient(
         socket = null
         approved = false
         scheduler.shutdownNow()
-        http.dispatcher.executorService.shutdown()
-        http.connectionPool.evictAll()
-        infoHttp.dispatcher.executorService.shutdown()
-        infoHttp.connectionPool.evictAll()
+        remoteHttpBase.dispatcher.executorService.shutdown()
+        remoteHttpBase.connectionPool.evictAll()
+        infoHttpBase.dispatcher.executorService.shutdown()
+        infoHttpBase.connectionPool.evictAll()
     }
 
     private fun cancelPendingTasks() {
         retryTask?.cancel(false)
         retryTask = null
+        reconnectPending = false
         handshakeTask?.cancel(false)
         handshakeTask = null
     }
 
     private fun isCurrent(generation: Long): Boolean = !closed && sessionId.get() == generation
 
-    private fun fetchTvInfo(ip: String, generation: Long): String? {
+    private fun fetchTvInfo(ip: String, generation: Long, attemptId: Long, client: OkHttpClient): String? {
+        val started = SystemClock.elapsedRealtime()
         log("tv_info_probe_started", "DEBUG", "TV bilgi uç noktası (TCP 8001) kontrol ediliyor.",
-            host = ip, session = generation)
+            host = ip, session = generation, attempt = retryCount + 1,
+            details = JSONObject().put("attemptId", attemptId).put("timeoutMs", 3000)
+                .put("networkBound", true).put("network", networkDetails()))
         return try {
-            infoHttp.newCall(Request.Builder().url("http://$ip:8001/api/v2/").build()).execute().use { response ->
+            client.newCall(Request.Builder().url("http://$ip:8001/api/v2/").build()).execute().use { response ->
                 val body = response.body?.string().orEmpty()
                 log(
                     "tv_info_probe_result",
@@ -523,7 +602,11 @@ class SamsungWifiClient(
                     "TV bilgi uç noktası yanıt verdi.",
                     host = ip,
                     session = generation,
-                    details = JSONObject().put("httpCode", response.code).put("bodyLength", body.length)
+                    details = JSONObject().put("attemptId", attemptId)
+                        .put("httpCode", response.code).put("bodyLength", body.length)
+                        .put("latencyMs", SystemClock.elapsedRealtime() - started)
+                        .put("contentType", response.header("content-type") ?: JSONObject.NULL)
+                        .put("networkBound", true)
                 )
                 if (!response.isSuccessful) null else {
                     val json = JSONObject(body)
@@ -537,7 +620,11 @@ class SamsungWifiClient(
         } catch (error: Exception) {
             log("tv_info_probe_failed", "WARN",
                 "TV bilgi uç noktası alınamadı; bu durum WebSocket kumanda bağlantısını engellemez.",
-                host = ip, session = generation, details = WifiDiagnostics.exceptionDetails(error))
+                host = ip, session = generation,
+                details = WifiDiagnostics.exceptionDetails(error)
+                    .put("attemptId", attemptId)
+                    .put("latencyMs", SystemClock.elapsedRealtime() - started)
+                    .put("network", networkDetails()))
             null
         }
     }
