@@ -205,8 +205,8 @@ class WifiDiagnostics(
 
     private fun redactSecrets(value: String): String {
         return value
-            .replace(Regex("""(?i)(token=)[^&\s"']+"""), "$1<redacted>")
-            .replace(Regex("(?i)(authorization\\s*[:=]\\s*)(bearer\\s+)?[^\\s,;]+"), "$1<redacted>")
+            .replace(Regex("""(?i)(token=)[^&\s"']+"""), "\$1<redacted>")
+            .replace(Regex("(?i)(authorization\\s*[:=]\\s*)(bearer\\s+)?[^\\s,;]+"), "\$1<redacted>")
     }
 
     companion object {
@@ -216,7 +216,7 @@ class WifiDiagnostics(
             JSONObject()
                 .put("exceptionClass", error.javaClass.name)
                 .put("exceptionMessage", error.message?.let {
-                    it.replace(Regex("""(?i)(token=)[^&\s"']+"""), "$1<redacted>")
+                    it.replace(Regex("""(?i)(token=)[^&\s"']+"""), "\$1<redacted>")
                 } ?: "")
     }
 }
