@@ -279,12 +279,27 @@ class SamsungWifiClient(
                             }
                             "ms.error" -> {
                                 val error = json.optJSONObject("error")
-                                log("tv_ms_error", "WARN", "TV ms.error olayı gönderdi.",
-                                    host = currentHost, session = generation, tokenPresent = !token.isNullOrBlank(),
-                                    details = JSONObject()
-                                        .put("errorCode", error?.optInt("code") ?: JSONObject.NULL)
-                                        .put("errorMessage", error?.optString("message") ?: "")
-                                )
+                                val errorCode = error?.optInt("code") ?: 0
+                                val errorMessage = error?.optString("message").orEmpty()
+                                val normalizedError = errorMessage.lowercase()
+                                val authorizationError = errorCode == 401 || errorCode == 403 ||
+                                    normalizedError.contains("unauthorized") ||
+                                    normalizedError.contains("no authorized") ||
+                                    normalizedError.contains("not authorized")
+                                if (authorizationError) {
+                                    rejectSavedToken(
+                                        generation,
+                                        "TV ms.error ile yetkilendirme reddi bildirdi: ${errorMessage.take(120)}",
+                                        "ms_error_${errorCode}"
+                                    )
+                                } else {
+                                    log("tv_ms_error", "WARN", "TV ms.error olayı gönderdi.",
+                                        host = currentHost, session = generation, tokenPresent = !token.isNullOrBlank(),
+                                        details = JSONObject()
+                                            .put("errorCode", if (error != null) errorCode else JSONObject.NULL)
+                                            .put("errorMessage", errorMessage.take(180))
+                                    )
+                                }
                             }
                             else -> {
                                 // Preserve lifecycle visibility without storing raw TV payloads.
