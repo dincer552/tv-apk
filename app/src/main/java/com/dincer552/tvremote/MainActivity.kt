@@ -580,8 +580,13 @@ private fun TvRemoteApp(
         val title = remoteKeys.first { it.id == key }.title
         when (selectedMode) {
             ConnectionMode.WIFI -> {
-                status = if (wifiState.value is SamsungWifiState.Connected && onWifiSend(key)) "$title · Wi-Fi"
-                    else "Wi-Fi bağlı değil. Bağlantı ekranını kontrol et."
+                val wasConnected = wifiState.value is SamsungWifiState.Connected
+                val accepted = onWifiSend(key)
+                status = when {
+                    accepted && wasConnected -> "$title · Wi-Fi"
+                    accepted -> "$title · Bağlantı kuruluyor; komut kısa süreli sıraya alındı."
+                    else -> "Wi-Fi kumanda hazır değil. Bağlantı tekrar deneniyor."
+                }
             }
             ConnectionMode.BLUETOOTH -> {
                 status = if (bluetoothState.value.code == BluetoothHidState.Code.CONNECTED && onBluetoothSend(key)) "$title · Bluetooth"
