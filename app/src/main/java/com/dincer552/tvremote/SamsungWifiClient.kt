@@ -668,6 +668,37 @@ class SamsungWifiClient(
         }, 60, TimeUnit.SECONDS)
     }
 
+    fun onWifiNetworkLost() {
+        val generation = sessionId.get()
+        val hadSocket = socket != null || connectionInFlight
+        channelConnected = false
+        connectionInFlight = false
+        activeAttemptId = attemptCounter.incrementAndGet() // invalidate callbacks from the lost network
+        handshakeTask?.cancel(false)
+        handshakeTask = null
+        pairingTimeoutTask?.cancel(false)
+        pairingTimeoutTask = null
+        socket?.cancel()
+        socket = null
+        log("remote_wifi_network_lost", "WARN",
+            "Telefonun yerel Wi-Fi ağı kayboldu; eski Samsung WebSocket geçersiz kılındı.",
+            host = host, session = generation, tokenPresent = !token.isNullOrBlank(),
+            details = JSONObject().put("hadSocketOrAttempt", hadSocket))
+        if (approved) scheduleReconnect(generation, "Telefonun Wi-Fi ağı geçici olarak kayboldu.")
+    }
+
+    fun onWifiNetworkAvailable() {
+        val generation = sessionId.get()
+        if (!isCurrent(generation) || !approved || channelConnected || connectionInFlight || awaitingApproval) return
+        retryTask?.cancel(false)
+        retryTask = null
+        reconnectPending = false
+        log("remote_wifi_network_restored", "INFO",
+            "Yerel Wi-Fi tekrar kullanılabilir; bekleyen yeniden bağlanma gecikmesi kaldırıldı.",
+            host = host, session = generation, tokenPresent = !token.isNullOrBlank())
+        attemptConnect(generation)
+    }
+
     fun sendKey(code: String): Boolean {
         val generation = sessionId.get()
         val ws = socket
