@@ -260,6 +260,9 @@ class MainActivity : ComponentActivity() {
             mainHandler.post { wifiDiagnosticsVersion.intValue++ }
         }
         wifiDiagnostics.startNetworkMonitoring()
+        wifiDiagnostics.record("activity_created", "INFO", "MainActivity oluşturuldu.",
+            details = JSONObject().put("savedInstanceStatePresent", savedInstanceState != null)
+                .put("isTaskRoot", isTaskRoot).put("taskId", taskId))
         wifiTokenPresent.value = !wifiPreferences.getString("token", null).isNullOrBlank()
         wifiTokenRejected.value = wifiPreferences.getBoolean("token_rejected", false)
         wifiClient = SamsungWifiClient(
@@ -422,6 +425,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record("activity_on_start", "DEBUG", "Activity görünür olmaya başladı.")
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record("activity_on_resume", "DEBUG", "Activity ön plana geldi.")
+    }
+
+    override fun onPause() {
+        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record("activity_on_pause", "DEBUG", "Activity pause durumuna geçti.")
+        super.onPause()
+    }
+
+    override fun onStop() {
+        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record("activity_on_stop", "INFO", "Activity görünür olmaktan çıktı.")
+        super.onStop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record(
+            "activity_window_focus", "DEBUG",
+            if (hasFocus) "Uygulama penceresi odağı aldı." else "Uygulama penceresi odağını kaybetti.",
+            details = JSONObject().put("hasFocus", hasFocus))
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record("android_trim_memory", "WARN",
+            "Android uygulamadan bellek azaltımı istedi.",
+            details = JSONObject().put("trimLevel", level))
+    }
+
     private fun exportWifiDiagnostics() {
         exportWifiDiagnosticsLauncher.launch("tv-kumanda-wifi-diagnostics-${System.currentTimeMillis()}.json")
     }
@@ -496,6 +534,14 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record(
+            "activity_on_destroy", "WARN", "MainActivity sonlandırılıyor.",
+            details = JSONObject()
+                .put("isFinishing", isFinishing)
+                .put("isChangingConfigurations", isChangingConfigurations)
+                .put("isTaskRoot", isTaskRoot)
+                .put("taskId", taskId)
+        )
         if (::wifiClient.isInitialized) wifiClient.close()
         if (::wifiDiagnostics.isInitialized) wifiDiagnostics.stopNetworkMonitoring()
         if (::bluetoothClient.isInitialized) bluetoothClient.close()
@@ -1663,7 +1709,7 @@ private fun SystemToolsScreen(
     onBack: () -> Unit
 ) {
     val eventCount = remember(refreshVersion) { diagnostics.eventCount() }
-    val recent = remember(refreshVersion) { diagnostics.recentEvents(35) }
+    val recent = remember(refreshVersion) { diagnostics.recentEvents(60) }
     val network = remember(refreshVersion) { diagnostics.currentNetworkDetails() }
     var confirmClear by remember { mutableStateOf(false) }
 
@@ -1707,7 +1753,7 @@ private fun SystemToolsScreen(
         Spacer(Modifier.height(6.dp))
         Text("Son bağlantı olayları", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
         Text(
-            "Token değeri ve kumanda komutlarının içeriği JSON'a eklenmez. IP, zaman, hata nedeni, WebSocket aşaması, tekrar sayısı ve Android ağ durumu kaydedilir.",
+            "JSON v2: varsayılan ağ ve Wi-Fi ağı ayrı ayrı, IP arayüzü/yönlendirme/DNS, pil tasarrufu, Activity yaşam döngüsü, deneme kimliği, TLS, gecikme, hata zinciri ve yeniden deneme zamanları kaydedilir. Eşleşme token'ı, Wi-Fi adı/MAC ve kumanda içeriği kaydedilmez.",
             fontSize = 10.sp, color = Color.Gray
         )
         Spacer(Modifier.height(6.dp))
@@ -1729,11 +1775,16 @@ private fun SystemToolsScreen(
                             Text(item.optString("timestamp").take(19).replace('T', ' '), fontSize = 9.sp, color = Color.Gray)
                         }
                         Text(item.optString("message"), fontSize = 10.sp, color = Color.DarkGray)
+                        val details = item.optJSONObject("details")
+                        if (details != null && details.length() > 0) {
+                            Text(details.toString(), fontSize = 8.sp, color = Color.Gray, maxLines = 3)
+                        }
                         val host = item.optString("tvHost")
                         val attempt = item.optInt("attempt", 0)
                         val extra = buildList {
                             if (host.isNotBlank()) add(host)
                             if (attempt > 0) add("deneme $attempt")
+                            if (details?.has("attemptId") == true) add("işlem " + details.optLong("attemptId"))
                             if (item.has("savedTokenPresent")) add(if (item.optBoolean("savedTokenPresent")) "token var" else "token yok")
                         }.joinToString(" · ")
                         if (extra.isNotBlank()) Text(extra, fontSize = 9.sp, color = Color.Gray)
