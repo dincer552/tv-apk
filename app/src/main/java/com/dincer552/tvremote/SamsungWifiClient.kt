@@ -43,6 +43,8 @@ sealed class SamsungWifiState {
  */
 class SamsungWifiClient(
     private val diagnostics: WifiDiagnostics,
+    private val isTokenRejected: () -> Boolean,
+    private val onTokenRejected: (Boolean) -> Unit,
     private val onState: (SamsungWifiState) -> Unit,
     private val onToken: (String) -> Unit,
     private val onTvInfo: (String?) -> Unit
@@ -94,7 +96,7 @@ class SamsungWifiClient(
         }
 
         val cleanToken = savedToken?.takeIf { it.isNotBlank() }
-        if (cleanToken != null && rejectedToken == cleanToken) {
+        if (cleanToken != null && (rejectedToken == cleanToken || isTokenRejected())) {
             log("connect_blocked_rejected_token", "ERROR",
                 "TV bu kayıtlı token'ı daha önce açıkça reddetti; aynı token ile tekrar tekrar bağlantı denenmedi.",
                 host = cleanIp, tokenPresent = true)
@@ -231,10 +233,13 @@ class SamsungWifiClient(
                                     token = newToken
                                     approved = true
                                     rejectedToken = null
+                                    onTokenRejected(false)
                                     // The callback persists the new TV-issued token before UI reports Connected.
                                     onToken(newToken)
                                 } else if (previousToken != null) {
                                     approved = true
+                                    rejectedToken = null
+                                    onTokenRejected(false)
                                     rejectedToken = null
                                 } else {
                                     // Some TV firmware omits token in this event. Keep the
@@ -355,6 +360,7 @@ class SamsungWifiClient(
         if (!isCurrent(generation)) return
         val rejected = token
         if (!rejected.isNullOrBlank()) rejectedToken = rejected
+        if (!rejected.isNullOrBlank()) onTokenRejected(true)
         approved = false
         log(
             "authorization_rejected",
