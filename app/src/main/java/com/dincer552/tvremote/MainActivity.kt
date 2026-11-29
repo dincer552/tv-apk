@@ -888,24 +888,6 @@ private fun BluetoothSetupScreen(
         Spacer(Modifier.weight(1f))
         TextButton(onClick = onBack, modifier = Modifier.align(Alignment.End)) { Text("Kumandaya dön") }
     }
-    if (confirmReset) {
-        AlertDialog(
-            onDismissRequest = { confirmReset = false },
-            title = { Text("TV eşleşmesi sıfırlansın mı?") },
-            text = {
-                Text("Kayıtlı token silinir. Sonraki bağlantı ilk eşleştirme gibi çalışır ve TV ekranında yeniden İzin Ver seçmen gerekebilir. Bunu yalnızca TV kayıtlı cihazı reddediyorsa veya TV'nin güvenilir cihaz listesini sildiysen yap.")
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmReset = false
-                    onResetPairing()
-                }) { Text("Token'ı sıfırla") }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmReset = false }) { Text("Vazgeç") }
-            }
-        )
-    }
 }
 
 @Composable
@@ -1828,7 +1810,7 @@ private fun WifiSetupScreen(
                     },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (savedTokenPresent) RemoteGreen else Color(0xFF9A6700)
+                    color = if (savedTokenRejected) Color(0xFFB3261E) else if (savedTokenPresent) RemoteGreen else Color(0xFF9A6700)
                 )
                 Text(
                     when {
@@ -1883,5 +1865,23 @@ private fun WifiSetupScreen(
         Text("Bu bağlantı Samsung Tizen TV'lerin yerel WebSocket kumanda servisini kullanır (genellikle 2016 ve sonrası). Eski Orsay modelleri bu yöntemle uyumlu olmayabilir. Wi-Fi bağlantısı kurulamazsa kızılötesi tuş eşlemesini kullanmaya devam edebilirsin.", fontSize = 11.sp, color = Color.Gray)
         Spacer(Modifier.weight(1f))
         TextButton(onClick = onBack, modifier = Modifier.align(Alignment.End)) { Text("Kumandaya dön") }
+    }
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("TV eşleşmesi sıfırlansın mı?") },
+            text = {
+                Text("Kayıtlı token silinir. Sonraki bağlantı ilk eşleştirme gibi çalışır ve TV ekranında yeniden İzin Ver seçmen gerekebilir. Bunu yalnızca TV kayıtlı cihazı reddediyorsa veya TV'nin güvenilir cihaz listesini sildiysen yap.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReset = false
+                    onResetPairing()
+                }) { Text("Token'ı sıfırla") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) { Text("Vazgeç") }
+            }
+        )
     }
 }
