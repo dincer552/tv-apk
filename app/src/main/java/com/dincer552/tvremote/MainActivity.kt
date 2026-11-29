@@ -355,6 +355,7 @@ class MainActivity : ComponentActivity() {
                     diagnostics = wifiDiagnostics,
                     diagnosticsVersion = wifiDiagnosticsVersion.intValue,
                     onExportWifiDiagnostics = ::exportWifiDiagnostics,
+                    onSendWifiDiagnostics = ::sendWifiDiagnostics,
                     onClearWifiDiagnostics = { wifiDiagnostics.clear() },
                     onResetWifiPairing = ::resetWifiPairing,
                     tvInfo = tvInfo,
@@ -436,6 +437,26 @@ class MainActivity : ComponentActivity() {
 
     private fun exportWifiDiagnostics() {
         exportWifiDiagnosticsLauncher.launch("tv-kumanda-wifi-diagnostics-${System.currentTimeMillis()}.json")
+    }
+
+    private fun sendWifiDiagnostics() {
+        val snapshot = wifiDiagnostics.exportJson(
+            wifiPreferences.getString("host", null),
+            !wifiPreferences.getString("token", null).isNullOrBlank(),
+            wifiPreferences.getBoolean("token_rejected", false)
+        )
+        wifiDiagnostics.record("vm_log_upload_started", "INFO", "Kullanıcı TV kumanda loglarını merkezi VM'ye göndermeyi başlattı.")
+        VmLogSender.send(this, snapshot) { result ->
+            result.onSuccess { count ->
+                wifiDiagnostics.record("vm_log_upload_success", "INFO", "Merkezi VM'ye $count tanılama olayı gönderildi.")
+                Toast.makeText(this, "Loglar VM'ye gönderildi ($count olay).", Toast.LENGTH_LONG).show()
+            }.onFailure { error ->
+                wifiDiagnostics.record("vm_log_upload_failed", "ERROR", "Merkezi VM'ye log gönderilemedi.",
+                    details = WifiDiagnostics.exceptionDetails(error))
+                Toast.makeText(this, "Log gönderilemedi: ${error.message}", Toast.LENGTH_LONG).show()
+            }
+            wifiDiagnosticsVersion.intValue++
+        }
     }
 
     private fun resetWifiPairing() {
@@ -587,6 +608,7 @@ private fun TvRemoteApp(
     diagnostics: WifiDiagnostics,
     diagnosticsVersion: Int,
     onExportWifiDiagnostics: () -> Unit,
+    onSendWifiDiagnostics: () -> Unit,
     onClearWifiDiagnostics: () -> Unit,
     onResetWifiPairing: () -> Unit,
     tvInfo: androidx.compose.runtime.MutableState<String>,
@@ -765,6 +787,7 @@ private fun TvRemoteApp(
                 savedTokenPresent = savedWifiTokenPresent,
                 savedTokenRejected = savedWifiTokenRejected,
                 onExportJson = onExportWifiDiagnostics,
+                onSendLogs = onSendWifiDiagnostics,
                 onClearLogs = onClearWifiDiagnostics,
                 onBack = { screen = AppScreen.REMOTE }
             )
@@ -1684,6 +1707,7 @@ private fun SystemToolsScreen(
     savedTokenPresent: Boolean,
     savedTokenRejected: Boolean,
     onExportJson: () -> Unit,
+    onSendLogs: () -> Unit,
     onClearLogs: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -1741,6 +1765,9 @@ private fun SystemToolsScreen(
         Spacer(Modifier.height(10.dp))
         Button(onClick = onExportJson, modifier = Modifier.fillMaxWidth()) {
             Text("JSON ÇIKTI AL")
+        }
+        OutlinedButton(onClick = onSendLogs, modifier = Modifier.fillMaxWidth()) {
+            Text("VM'YE LOG GÖNDER")
         }
         OutlinedButton(onClick = { confirmClear = true }, modifier = Modifier.fillMaxWidth()) {
             Text("GÜNLÜĞÜ TEMİZLE")
