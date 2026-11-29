@@ -251,10 +251,6 @@ class WifiDiagnostics(
             .put("versionName", runCatching {
                 appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionName
             }.getOrNull() ?: JSONObject.NULL)
-            .put("versionCode", runCatching {
-                if (Build.VERSION.SDK_INT >= 28) appContext.packageManager.getPackageInfo(appContext.packageName, 0).longVersionCode
-                else @Suppress("DEPRECATION") appContext.packageManager.getPackageInfo(appContext.packageName, 0).versionCode.toLong()
-            }.getOrDefault(-1L))
             .put("androidVersion", Build.VERSION.RELEASE)
             .put("androidSdk", Build.VERSION.SDK_INT)
             .put("deviceManufacturer", Build.MANUFACTURER)
@@ -309,7 +305,7 @@ class WifiDiagnostics(
             .put("wifiNetworkHandle", wifi?.networkHandle ?: JSONObject.NULL)
             .put("wifiIsDefaultNetwork", wifi != null && wifi == active)
             .put("wifiCapabilities", wifiCaps?.let { capabilitiesDetails(it) } ?: JSONObject.NULL)
-            .put("wifiLinkProperties", wifiLinks?.let { linkPropertiesDetails(wifi, it) } ?: JSONObject.NULL)
+            .put("wifiLinkProperties", wifi?.let { network -> wifiLinks?.let { linkPropertiesDetails(network, it) } } ?: JSONObject.NULL)
     }
 
     private fun capabilitiesDetails(caps: NetworkCapabilities): JSONObject = JSONObject()
@@ -344,7 +340,7 @@ class WifiDiagnostics(
                 .put("destination", route.destination.toString())
                 .put("gateway", route.gateway?.hostAddress ?: JSONObject.NULL)
                 .put("defaultRoute", route.isDefaultRoute)
-                .put("interfaceName", route.interface ?: JSONObject.NULL))
+                .put("routeDescription", route.toString()))
         }
         val dns = JSONArray()
         props.dnsServers.forEach { dns.put(it.hostAddress) }
