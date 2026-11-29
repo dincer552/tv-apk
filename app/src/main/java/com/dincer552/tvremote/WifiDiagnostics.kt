@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
+import android.net.wifi.WifiManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -30,6 +31,7 @@ class WifiDiagnostics(
     private val prefs = appContext.getSharedPreferences("wifi_connection_diagnostics_v1", Context.MODE_PRIVATE)
     private val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val power = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+    private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val lock = Any()
     private val maxEvents = 1200
     private val sequence = AtomicLong(0)
@@ -235,6 +237,7 @@ class WifiDiagnostics(
         val countsByLevel = JSONObject()
         val failures = JSONArray()
         val wifiTransitions = JSONArray()
+        val sessionEvents = linkedMapOf<Long, MutableList<JSONObject>>()
         for (i in 0 until events.length()) {
             val event = events.optJSONObject(i) ?: continue
             val name = event.optString("event", "unknown")
@@ -243,7 +246,63 @@ class WifiDiagnostics(
             countsByLevel.put(level, countsByLevel.optInt(level) + 1)
             if (level == "WARN" || level == "ERROR") failures.put(event)
             if (name.contains("network") || name.contains("wifi")) wifiTransitions.put(event)
+            val sessionId = event.optLong("sessionId", -1L)
+            if (sessionId >= 0L) sessionEvents.getOrPut(sessionId) { mutableListOf() }.add(event)
         }
+        val sessions = JSONArray()
+        sessionEvents.forEach { (sessionId, items) ->
+            val typeCounts = JSONObject()
+            val attemptIds = JSONArray()
+            items.forEach { item ->
+                val name = item.optString("event")
+                typeCounts.put(name, typeCounts.optInt(name) + 1)
+                val attemptId = item.optJSONObject("details")?.optLong("attemptId", -1L) ?: -1L
+                if (attemptId > 0L && (0 until attemptIds.length()).none { attemptIds.optLong(it) == attemptId }) {
+                    attemptIds.put(attemptId)
+                }
+            }
+            sessions.put(JSONObject()
+                .put("sessionId", sessionId)
+                .put("firstEventAt", items.firstOrNull()?.optString("timestamp") ?: JSONObject.NULL)
+                .put("lastEventAt", items.lastOrNull()?.optString("timestamp") ?: JSONObject.NULL)
+                .put("eventCount", items.size)
+                .put("attemptIds", attemptIds)
+                .put("eventsByType", typeCounts)
+                .put("channelConnectedCount", typeCounts.optInt("channel_connected"))
+                .put("webSocketFailureCount", typeCounts.optInt("websocket_failure"))
+                .put("reconnectCount", typeCounts.optInt("reconnect_scheduled")))
+        }
+        val findings = JSONArray()
+        val defaultLosses = countsByEvent.optInt("default_network_lost")
+        val wifiLosses = countsByEvent.optInt("wifi_network_lost")
+        if (defaultLosses > 0) findings.put(JSONObject()
+            .put("code", if (wifiLosses == 0) "DEFAULT_NETWORK_SWITCH" else "NETWORK_AND_WIFI_LOSS")
+            .put("count", defaultLosses)
+            .put("severity", "INFO")
+            .put("explanation", if (wifiLosses == 0)
+                "Android varsayılan internet ağı değişmiş; saklanan olaylarda gerçek Wi-Fi ağ kaybı görülmemiş."
+            else "Varsayılan ağ değişimleriyle birlikte gerçek Wi-Fi kayıpları da kaydedilmiş."))
+        if (wifiLosses > 0) findings.put(JSONObject()
+            .put("code", "WIFI_NETWORK_LOSS").put("count", wifiLosses).put("severity", "ERROR")
+            .put("explanation", "Android doğrudan Wi-Fi ağının kaybolduğunu bildirmiş."))
+        val handshakeTimeouts = countsByEvent.optInt("token_handshake_timeout")
+        if (handshakeTimeouts > 0) findings.put(JSONObject()
+            .put("code", "SAMSUNG_CHANNEL_HANDSHAKE_TIMEOUT").put("count", handshakeTimeouts).put("severity", "WARN")
+            .put("explanation", "WebSocket açılmış ancak Samsung ms.channel.connect olayı zamanında gelmemiş."))
+        val tvTimeouts = countsByEvent.optInt("tv_channel_timeout")
+        if (tvTimeouts > 0) findings.put(JSONObject()
+            .put("code", "SAMSUNG_CHANNEL_TIMEOUT_EVENT").put("count", tvTimeouts).put("severity", "WARN")
+            .put("explanation", "Televizyon ms.channel.timeOut olayı göndermiş."))
+        val reservedCloseCount = (0 until failures.length()).count { index ->
+            failures.optJSONObject(index)?.optJSONObject("details")?.optBoolean("peerReservedCloseCode1005") == true
+        }
+        if (reservedCloseCount > 0) findings.put(JSONObject()
+            .put("code", "PEER_RESERVED_CLOSE_CODE_1005").put("count", reservedCloseCount).put("severity", "WARN")
+            .put("explanation", "WebSocket tarafında 1005 ayrılmış kapanış koduyla ilişkili ProtocolException görülmüş."))
+        val duplicateRetries = countsByEvent.optInt("reconnect_duplicate_suppressed")
+        if (duplicateRetries > 0) findings.put(JSONObject()
+            .put("code", "DUPLICATE_RECONNECT_SUPPRESSED").put("count", duplicateRetries).put("severity", "INFO")
+            .put("explanation", "Aynı hata için yinelenen yeniden bağlanma isteği engellenmiş."))
         val first = events.optJSONObject(0)?.optString("timestamp")
         val last = events.optJSONObject(events.length() - 1)?.optString("timestamp")
         val context = JSONObject()
@@ -277,7 +336,11 @@ class WifiDiagnostics(
                 .put("eventsByType", countsByEvent)
                 .put("warningAndErrorCount", failures.length())
                 .put("networkEventCount", wifiTransitions.length())
+                .put("sessionCount", sessions.length())
+                .put("detectedPatternCount", findings.length())
                 .put("truncated", prefs.getLong(KEY_TOTAL_EVENTS, events.length().toLong()) > events.length()))
+            .put("detectedPatterns", findings)
+            .put("sessions", sessions)
             .put("events", events)
             .put("failureEvents", failures)
             .put("networkEvents", wifiTransitions)
@@ -306,6 +369,8 @@ class WifiDiagnostics(
             .put("wifiIsDefaultNetwork", wifi != null && wifi == active)
             .put("wifiCapabilities", wifiCaps?.let { capabilitiesDetails(it) } ?: JSONObject.NULL)
             .put("wifiLinkProperties", wifi?.let { network -> wifiLinks?.let { linkPropertiesDetails(network, it) } } ?: JSONObject.NULL)
+            .put("wifiRadio", wifiRadioDetails())
+            .put("power", powerDetails())
     }
 
     private fun capabilitiesDetails(caps: NetworkCapabilities): JSONObject = JSONObject()
@@ -354,6 +419,20 @@ class WifiDiagnostics(
             .put("domains", props.domains ?: JSONObject.NULL)
             .put("mtu", props.mtu)
             .put("httpProxyPresent", props.httpProxy != null)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun wifiRadioDetails(): JSONObject {
+        val info = runCatching { wifiManager?.connectionInfo }.getOrNull()
+        return JSONObject()
+            .put("wifiEnabled", runCatching { wifiManager?.isWifiEnabled }.getOrNull() ?: false)
+            .put("rssiDbm", info?.rssi ?: JSONObject.NULL)
+            .put("linkSpeedMbps", info?.linkSpeed ?: JSONObject.NULL)
+            .put("frequencyMHz", info?.frequency ?: JSONObject.NULL)
+            .put("supplicantState", info?.supplicantState?.name ?: JSONObject.NULL)
+            .put("txLinkSpeedMbps", if (Build.VERSION.SDK_INT >= 29) info?.txLinkSpeedMbps ?: JSONObject.NULL else JSONObject.NULL)
+            .put("rxLinkSpeedMbps", if (Build.VERSION.SDK_INT >= 29) info?.rxLinkSpeedMbps ?: JSONObject.NULL else JSONObject.NULL)
+            .put("wifiStandard", if (Build.VERSION.SDK_INT >= 30) info?.wifiStandard ?: JSONObject.NULL else JSONObject.NULL)
     }
 
     private fun powerDetails(): JSONObject = JSONObject()
