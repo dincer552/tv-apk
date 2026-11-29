@@ -188,6 +188,8 @@ class MainActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val wifiPreferences by lazy { getSharedPreferences("tv_wifi_profile", Context.MODE_PRIVATE) }
     private val wifiState = mutableStateOf<SamsungWifiState>(SamsungWifiState.Disconnected)
+    private val wifiTokenPresent = mutableStateOf(false)
+    private val wifiTokenRejected = mutableStateOf(false)
     private val bluetoothState = mutableStateOf(BluetoothHidState())
     private val tvInfo = mutableStateOf("")
     private val discoveredIps = mutableStateOf<List<String>>(emptyList())
@@ -257,8 +259,15 @@ class MainActivity : ComponentActivity() {
             mainHandler.post { wifiDiagnosticsVersion.intValue++ }
         }
         wifiDiagnostics.startNetworkMonitoring()
+        wifiTokenPresent.value = !wifiPreferences.getString("token", null).isNullOrBlank()
+        wifiTokenRejected.value = wifiPreferences.getBoolean("token_rejected", false)
         wifiClient = SamsungWifiClient(
             diagnostics = wifiDiagnostics,
+            isTokenRejected = { wifiPreferences.getBoolean("token_rejected", false) },
+            onTokenRejected = { rejected ->
+                wifiPreferences.edit().putBoolean("token_rejected", rejected).commit()
+                mainHandler.post { wifiTokenRejected.value = rejected }
+            },
             onState = { state ->
                 wifiDiagnostics.record(
                     event = "ui_connection_state",
@@ -283,7 +292,8 @@ class MainActivity : ComponentActivity() {
             },
             onToken = { token ->
                 if (token.isNotBlank()) {
-                    val persisted = wifiPreferences.edit().putString("token", token).commit()
+                    val persisted = wifiPreferences.edit().putString("token", token).putBoolean("token_rejected", false).commit()
+                    mainHandler.post { wifiTokenPresent.value = true; wifiTokenRejected.value = false }
                     wifiDiagnostics.record(
                         event = "pairing_token_persisted",
                         level = if (persisted) "INFO" else "ERROR",
@@ -349,7 +359,7 @@ class MainActivity : ComponentActivity() {
                     wifiState = wifiState,
                     initialWifiHost = wifiPreferences.getString("host", "") ?: "",
                     initialWifiToken = wifiPreferences.getString("token", null),
-                    savedWifiTokenPresent = !wifiPreferences.getString("token", null).isNullOrBlank(),
+                    savedWifiTokenPresent = wifiTokenPresent.value,
                     diagnostics = wifiDiagnostics,
                     diagnosticsVersion = wifiDiagnosticsVersion.intValue,
                     onExportWifiDiagnostics = ::exportWifiDiagnostics,
@@ -417,7 +427,9 @@ class MainActivity : ComponentActivity() {
     private fun resetWifiPairing() {
         val host = wifiPreferences.getString("host", null)
         wifiClient.disconnect()
-        val removed = wifiPreferences.edit().remove("token").commit()
+        val removed = wifiPreferences.edit().remove("token").putBoolean("token_rejected", false).commit()
+        wifiTokenPresent.value = false
+        wifiTokenRejected.value = false
         wifiDiagnostics.record(
             "pairing_reset_by_user",
             "WARN",
