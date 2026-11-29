@@ -216,7 +216,7 @@ class WifiDiagnostics(
             JSONObject()
                 .put("exceptionClass", error.javaClass.name)
                 .put("exceptionMessage", error.message?.let {
-                    it.replace(Regex("""(?i)(token=)[^&\\s"']+"""), "$1<redacted>")
+                    it.replace(Regex("""(?i)(token=)[^&\s"']+"""), "$1<redacted>")
                 } ?: "")
     }
 }
