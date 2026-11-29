@@ -456,11 +456,7 @@ class SamsungWifiClient(
             .put("TypeOfRemote", "SendRemoteKey")
         val payload = JSONObject().put("method", "ms.remote.control").put("params", params).toString()
         val sent = ws.send(payload)
-        if (sent) {
-            log("key_queued", "DEBUG", "TV tuş komutu WebSocket kuyruğuna alındı.",
-                host = host, session = sessionId.get(), tokenPresent = !token.isNullOrBlank(),
-                details = JSONObject().put("key", code))
-        } else {
+        if (!sent) {
             log("key_send_failed", "WARN", "OkHttp WebSocket send() false döndürdü.",
                 host = host, session = sessionId.get(), tokenPresent = !token.isNullOrBlank(),
                 details = JSONObject().put("key", code))
