@@ -89,6 +89,11 @@ class TvRemoteApplication : Application() {
             }
         )
 
+        wifiDiagnostics.setWifiNetworkObserver { available ->
+            if (available) wifiClient.onWifiNetworkAvailable()
+            else wifiClient.onWifiNetworkLost()
+        }
+
         val savedHost = wifiPreferences.getString("host", null)
         val savedToken = wifiPreferences.getString("token", null)
         if (!savedHost.isNullOrBlank() && !savedToken.isNullOrBlank()) {
