@@ -535,7 +535,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record(
-            "activity_on_destroy", "WARN", "MainActivity sonlandırılıyor.",
+            "activity_on_destroy", "INFO", "MainActivity sonlandırılıyor.",
             details = JSONObject()
                 .put("isFinishing", isFinishing)
                 .put("isChangingConfigurations", isChangingConfigurations)
@@ -1731,16 +1731,32 @@ private fun SystemToolsScreen(
                     fontSize = 11.sp,
                     color = if (savedTokenRejected) Color(0xFFB3261E) else if (savedTokenPresent) RemoteGreen else Color(0xFF9A6700)
                 )
+                val transports = network.optJSONArray("defaultNetworkTransports")
+                val defaultTypes = (0 until (transports?.length() ?: 0))
+                    .mapNotNull { transports?.optString(it) }
+                    .joinToString(" · ")
+                    .ifBlank { "yok" }
+                val radio = network.optJSONObject("wifiRadio")
+                val rssi = radio?.opt("rssiDbm")?.takeUnless { it == JSONObject.NULL }?.toString() ?: "?"
+                val frequency = radio?.opt("frequencyMHz")?.takeUnless { it == JSONObject.NULL }?.toString() ?: "?"
+                val power = network.optJSONObject("power")
                 Text(
-                    "Ağ: " + when {
-                        network.optBoolean("wifi") -> "Wi-Fi"
-                        network.optBoolean("ethernet") -> "Ethernet"
-                        network.optBoolean("cellular") -> "Mobil veri"
-                        else -> "Bilinmiyor / bağlı değil"
-                    } + " · doğrulandı: " + if (network.optBoolean("validated")) "evet" else "hayır",
-                    fontSize = 11.sp
+                    "TV için Wi-Fi: " + if (network.optBoolean("wifiNetworkPresent")) "hazır" else "yok",
+                    fontSize = 11.sp,
+                    color = if (network.optBoolean("wifiNetworkPresent")) RemoteGreen else Color(0xFFB3261E)
                 )
-                Text("Kaydedilen olay: $eventCount / 500", fontSize = 11.sp, color = Color.Gray)
+                Text(
+                    "Varsayılan internet: $defaultTypes · Wi-Fi varsayılan: " +
+                        if (network.optBoolean("wifiIsDefaultNetwork")) "evet" else "hayır",
+                    fontSize = 10.sp
+                )
+                Text("Wi-Fi sinyali: $rssi dBm · $frequency MHz", fontSize = 10.sp)
+                Text(
+                    "İnternet doğrulama: " + if (network.optBoolean("defaultValidated")) "evet" else "hayır" +
+                        " · Pil tasarrufu: " + if (power?.optBoolean("powerSaveMode") == true) "açık" else "kapalı",
+                    fontSize = 10.sp
+                )
+                Text("Kaydedilen olay: $eventCount / 1200", fontSize = 11.sp, color = Color.Gray)
             }
         }
         Spacer(Modifier.height(10.dp))
