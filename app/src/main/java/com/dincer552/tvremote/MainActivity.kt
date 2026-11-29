@@ -185,6 +185,7 @@ private fun wifiKeyCode(key: String): String? = when (key) {
 class MainActivity : ComponentActivity() {
     private lateinit var ir: ConsumerIrManager
     private lateinit var wifiClient: SamsungWifiClient
+    private lateinit var wifiRuntime: TvRemoteApplication
     private val mainHandler = Handler(Looper.getMainLooper())
     private val wifiPreferences by lazy { getSharedPreferences("tv_wifi_profile", Context.MODE_PRIVATE) }
     private val wifiState = mutableStateOf<SamsungWifiState>(SamsungWifiState.Disconnected)
@@ -256,69 +257,22 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ir = getSystemService(CONSUMER_IR_SERVICE) as ConsumerIrManager
-        wifiDiagnostics = WifiDiagnostics(this) {
-            mainHandler.post { wifiDiagnosticsVersion.intValue++ }
-        }
-        wifiDiagnostics.startNetworkMonitoring()
-        wifiDiagnostics.record("activity_created", "INFO", "MainActivity oluşturuldu.",
+        wifiRuntime = application as TvRemoteApplication
+        wifiDiagnostics = wifiRuntime.wifiDiagnostics
+        wifiClient = wifiRuntime.wifiClient
+        wifiRuntime.attach(
+            owner = this,
+            onState = { state -> wifiState.value = state },
+            onTvInfo = { info -> tvInfo.value = info.orEmpty() },
+            onDiagnosticsChanged = { wifiDiagnosticsVersion.intValue++ },
+            onPairingChanged = { hasToken, rejected ->
+                wifiTokenPresent.value = hasToken
+                wifiTokenRejected.value = rejected
+            }
+        )
+        wifiDiagnostics.record("activity_created", "INFO", "MainActivity oluşturuldu; Samsung bağlantısı Application yaşam döngüsünden bağımsız tutuluyor.",
             details = JSONObject().put("savedInstanceStatePresent", savedInstanceState != null)
                 .put("isTaskRoot", isTaskRoot).put("taskId", taskId))
-        wifiTokenPresent.value = !wifiPreferences.getString("token", null).isNullOrBlank()
-        wifiTokenRejected.value = wifiPreferences.getBoolean("token_rejected", false)
-        wifiClient = SamsungWifiClient(
-            diagnostics = wifiDiagnostics,
-            isTokenRejected = { wifiPreferences.getBoolean("token_rejected", false) },
-            onTokenRejected = { rejected ->
-                wifiPreferences.edit().putBoolean("token_rejected", rejected).commit()
-                mainHandler.post { wifiTokenRejected.value = rejected }
-            },
-            onState = { state ->
-                wifiDiagnostics.record(
-                    event = "ui_connection_state",
-                    level = when (state) {
-                        SamsungWifiState.Connected -> "INFO"
-                        is SamsungWifiState.Failed -> "ERROR"
-                        is SamsungWifiState.Reconnecting -> "WARN"
-                        else -> "DEBUG"
-                    },
-                    message = when (state) {
-                        SamsungWifiState.Disconnected -> "UI durumu: bağlantı kesik."
-                        SamsungWifiState.Connecting -> "UI durumu: bağlanıyor."
-                        SamsungWifiState.WaitingForApproval -> "UI durumu: TV onayı bekleniyor."
-                        SamsungWifiState.Connected -> "UI durumu: bağlı."
-                        is SamsungWifiState.Reconnecting -> "UI durumu: yeniden bağlanıyor; deneme ${state.attempt}, ${state.delaySeconds} saniye."
-                        is SamsungWifiState.Failed -> "UI durumu: hata - ${state.reason}"
-                    },
-                    host = wifiPreferences.getString("host", null),
-                    tokenPresent = !wifiPreferences.getString("token", null).isNullOrBlank()
-                )
-                mainHandler.post { wifiState.value = state }
-            },
-            onToken = { token ->
-                if (token.isNotBlank()) {
-                    val persisted = wifiPreferences.edit().putString("token", token).putBoolean("token_rejected", false).commit()
-                    mainHandler.post { wifiTokenPresent.value = persisted; wifiTokenRejected.value = false }
-                    wifiDiagnostics.record(
-                        event = "pairing_token_persisted",
-                        level = if (persisted) "INFO" else "ERROR",
-                        message = if (persisted) "TV tarafından verilen eşleşme token'ı kalıcı depoya yazıldı."
-                            else "TV token'ı alındı ancak kalıcı depoya yazılamadı.",
-                        host = wifiPreferences.getString("host", null),
-                        tokenPresent = true,
-                        details = JSONObject().put("persisted", persisted).put("tokenValueLogged", false)
-                    )
-                } else {
-                    // Empty callbacks must never silently erase the last known good pairing.
-                    wifiDiagnostics.record(
-                        "empty_token_callback_ignored", "WARN",
-                        "Boş token callback geldi; kayıtlı eşleşme anahtarı güvenlik için silinmedi.",
-                        host = wifiPreferences.getString("host", null),
-                        tokenPresent = !wifiPreferences.getString("token", null).isNullOrBlank()
-                    )
-                }
-            },
-            onTvInfo = { info -> mainHandler.post { tvInfo.value = info.orEmpty() } }
-        )
         bluetoothClient = BluetoothHidClient(
             context = this,
             onState = { state ->
@@ -397,32 +351,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Restore the previously paired Samsung TV automatically.
-        // A saved token is reused, so normal app restarts do not ask for TV approval again.
-        val savedHost = wifiPreferences.getString("host", null)
-        val savedToken = wifiPreferences.getString("token", null)
-        if (!savedHost.isNullOrBlank() && !savedToken.isNullOrBlank()) {
-            wifiDiagnostics.record(
-                "app_restore_saved_pairing",
-                "INFO",
-                "Uygulama açıldı; kayıtlı Samsung eşleşmesi otomatik geri yükleniyor.",
-                host = savedHost,
-                tokenPresent = true
-            )
-            mainHandler.postDelayed({
-                if (!isFinishing && !isDestroyed) {
-                    wifiClient.connect(savedHost, savedToken)
-                }
-            }, 500)
-        } else {
-            wifiDiagnostics.record(
-                "app_start_without_pairing",
-                "INFO",
-                "Uygulama açıldı; otomatik Wi-Fi bağlantısı için kayıtlı TV token'ı bulunamadı.",
-                host = savedHost,
-                tokenPresent = false
-            )
-        }
+
     }
 
     override fun onStart() {
@@ -470,6 +399,7 @@ class MainActivity : ComponentActivity() {
         val removed = wifiPreferences.edit().remove("token").putBoolean("token_rejected", false).commit()
         wifiTokenPresent.value = false
         wifiTokenRejected.value = false
+        if (::wifiRuntime.isInitialized) wifiRuntime.refreshPairingStatus()
         wifiDiagnostics.record(
             "pairing_reset_by_user",
             "WARN",
@@ -542,8 +472,7 @@ class MainActivity : ComponentActivity() {
                 .put("isTaskRoot", isTaskRoot)
                 .put("taskId", taskId)
         )
-        if (::wifiClient.isInitialized) wifiClient.close()
-        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.stopNetworkMonitoring()
+        if (::wifiRuntime.isInitialized) wifiRuntime.detach(this)
         if (::bluetoothClient.isInitialized) bluetoothClient.close()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onDestroy()
