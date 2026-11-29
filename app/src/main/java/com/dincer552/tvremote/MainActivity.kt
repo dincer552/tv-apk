@@ -294,7 +294,7 @@ class MainActivity : ComponentActivity() {
             onToken = { token ->
                 if (token.isNotBlank()) {
                     val persisted = wifiPreferences.edit().putString("token", token).putBoolean("token_rejected", false).commit()
-                    mainHandler.post { wifiTokenPresent.value = true; wifiTokenRejected.value = false }
+                    mainHandler.post { wifiTokenPresent.value = persisted; wifiTokenRejected.value = false }
                     wifiDiagnostics.record(
                         event = "pairing_token_persisted",
                         level = if (persisted) "INFO" else "ERROR",
