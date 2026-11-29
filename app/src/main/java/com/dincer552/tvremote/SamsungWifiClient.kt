@@ -9,6 +9,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -152,6 +153,8 @@ class SamsungWifiClient(
                 return@execute
             }
             val attemptId = attemptCounter.incrementAndGet()
+            connectedAtMs = 0L
+            socketOpenedAtMs = 0L
             val remoteHttp = remoteHttpBase.newBuilder().socketFactory(wifiNetwork.socketFactory).build()
             val infoHttp = infoHttpBase.newBuilder().socketFactory(wifiNetwork.socketFactory).build()
             log(
