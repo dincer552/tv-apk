@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class WifiDiagnostics(
     context: Context,
-    private val onChanged: () -> Unit = {}
+    @Volatile private var onChanged: () -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("wifi_connection_diagnostics_v1", Context.MODE_PRIVATE)
@@ -112,6 +112,8 @@ class WifiDiagnostics(
         }
     }
 
+    fun setOnChanged(listener: () -> Unit) { onChanged = listener }
+
     fun startNetworkMonitoring() {
         synchronized(lock) {
             if (networkMonitorStarted) return
@@ -194,7 +196,7 @@ class WifiDiagnostics(
             next.put(item)
             prefs.edit()
                 .putString(KEY_EVENTS, next.toString())
-                .putLong(KEY_TOTAL_EVENTS, prefs.getLong(KEY_TOTAL_EVENTS, 0L) + 1L)
+                .putLong(KEY_TOTAL_EVENTS, maxOf(prefs.getLong(KEY_TOTAL_EVENTS, 0L), old.length().toLong()) + 1L)
                 .apply()
         }
         onChanged()
@@ -225,6 +227,7 @@ class WifiDiagnostics(
         synchronized(lock) {
             prefs.edit().remove(KEY_EVENTS).putLong(KEY_TOTAL_EVENTS, 0L).apply()
             sequence.set(0)
+            lastSignatures.clear()
         }
         record("diagnostics_cleared", "INFO", "Kullanıcı tanılama günlüğünü temizledi.")
     }
@@ -233,6 +236,8 @@ class WifiDiagnostics(
         val events = synchronized(lock) {
             runCatching { JSONArray(prefs.getString(KEY_EVENTS, "[]") ?: "[]") }.getOrDefault(JSONArray())
         }
+        val storedTotalBeforeExport = prefs.getLong(KEY_TOTAL_EVENTS, events.length().toLong())
+        val totalEventsSinceClear = maxOf(storedTotalBeforeExport, events.length().toLong())
         val countsByEvent = JSONObject()
         val countsByLevel = JSONObject()
         val failures = JSONArray()
@@ -329,7 +334,8 @@ class WifiDiagnostics(
             .put("networkNow", currentNetworkDetails())
             .put("summary", JSONObject()
                 .put("storedEventCount", events.length())
-                .put("totalEventsSinceClear", prefs.getLong(KEY_TOTAL_EVENTS, events.length().toLong()))
+                .put("totalEventsSinceClear", totalEventsSinceClear)
+                .put("eventCounterReconciled", storedTotalBeforeExport < events.length())
                 .put("oldestStoredEventAt", first ?: JSONObject.NULL)
                 .put("newestStoredEventAt", last ?: JSONObject.NULL)
                 .put("eventsByLevel", countsByLevel)
@@ -338,7 +344,7 @@ class WifiDiagnostics(
                 .put("networkEventCount", wifiTransitions.length())
                 .put("sessionCount", sessions.length())
                 .put("detectedPatternCount", findings.length())
-                .put("truncated", prefs.getLong(KEY_TOTAL_EVENTS, events.length().toLong()) > events.length()))
+                .put("truncated", totalEventsSinceClear > events.length()))
             .put("detectedPatterns", findings)
             .put("sessions", sessions)
             .put("events", events)
