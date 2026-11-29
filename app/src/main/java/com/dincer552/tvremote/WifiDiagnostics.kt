@@ -41,6 +41,11 @@ class WifiDiagnostics(
     private val lastSignatures = mutableMapOf<String, String>()
 
     @Volatile private var wifiNetwork: Network? = null
+    @Volatile private var wifiNetworkObserver: ((Boolean) -> Unit)? = null
+
+    fun setWifiNetworkObserver(observer: (Boolean) -> Unit) {
+        wifiNetworkObserver = observer
+    }
 
     private val defaultNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -76,6 +81,7 @@ class WifiDiagnostics(
     private val wifiNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             wifiNetwork = network
+            wifiNetworkObserver?.invoke(true)
             record("wifi_network_available", "INFO", "Yerel Wi-Fi ağı kullanılabilir oldu.",
                 details = JSONObject().put("network", network.toString()).put("networkHandle", network.networkHandle)
                     .put("networkNow", currentNetworkDetails()))
@@ -105,6 +111,7 @@ class WifiDiagnostics(
             record("wifi_network_lost", "ERROR", "Android Wi-Fi ağı kayboldu.",
                 details = JSONObject().put("network", network.toString()).put("networkHandle", network.networkHandle)
                     .put("wasTrackedWifiNetwork", wasTracked).put("networkNow", currentNetworkDetails()))
+            if (wasTracked) wifiNetworkObserver?.invoke(false)
         }
 
         override fun onUnavailable() {
@@ -130,7 +137,10 @@ class WifiDiagnostics(
             val active = runCatching { connectivity.activeNetwork }.getOrNull()
             if (active != null) {
                 val caps = runCatching { connectivity.getNetworkCapabilities(active) }.getOrNull()
-                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) wifiNetwork = active
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                    wifiNetwork = active
+                    wifiNetworkObserver?.invoke(true)
+                }
             }
             record("network_monitor_started", "INFO", "Varsayılan ağ ve Wi-Fi ağı ayrı ayrı izlenmeye başladı.",
                 details = currentNetworkDetails())
