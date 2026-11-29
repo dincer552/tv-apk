@@ -194,6 +194,30 @@ class MainActivity : ComponentActivity() {
     private val preferences by lazy { getSharedPreferences("tv_remote_profile_v2", Context.MODE_PRIVATE) }
     private val acPreferences by lazy { getSharedPreferences("altus_ac_profile_v1", Context.MODE_PRIVATE) }
     private lateinit var bluetoothClient: BluetoothHidClient
+    private lateinit var wifiDiagnostics: WifiDiagnostics
+    private val wifiDiagnosticsVersion = mutableIntStateOf(0)
+
+    private val exportWifiDiagnosticsLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null && ::wifiDiagnostics.isInitialized) {
+            runCatching {
+                val json = wifiDiagnostics.exportJson(
+                    wifiPreferences.getString("host", null),
+                    !wifiPreferences.getString("token", null).isNullOrBlank()
+                )
+                contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(json) }
+                    ?: error("JSON dosyası yazılamadı.")
+            }.onSuccess {
+                wifiDiagnostics.record("json_export_completed", "INFO", "Wi-Fi tanılama JSON dosyası dışa aktarıldı.")
+            }.onFailure { error ->
+                wifiDiagnostics.record(
+                    "json_export_failed", "ERROR", "Wi-Fi tanılama JSON dosyası dışa aktarılamadı.",
+                    details = WifiDiagnostics.exceptionDetails(error)
+                )
+            }
+        }
+    }
 
     private val bluetoothPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -229,11 +253,55 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ir = getSystemService(CONSUMER_IR_SERVICE) as ConsumerIrManager
+        wifiDiagnostics = WifiDiagnostics(this) {
+            mainHandler.post { wifiDiagnosticsVersion.intValue++ }
+        }
+        wifiDiagnostics.startNetworkMonitoring()
         wifiClient = SamsungWifiClient(
-            onState = { state -> mainHandler.post { wifiState.value = state } },
+            diagnostics = wifiDiagnostics,
+            onState = { state ->
+                wifiDiagnostics.record(
+                    event = "ui_connection_state",
+                    level = when (state) {
+                        SamsungWifiState.Connected -> "INFO"
+                        is SamsungWifiState.Failed -> "ERROR"
+                        is SamsungWifiState.Reconnecting -> "WARN"
+                        else -> "DEBUG"
+                    },
+                    message = when (state) {
+                        SamsungWifiState.Disconnected -> "UI durumu: bağlantı kesik."
+                        SamsungWifiState.Connecting -> "UI durumu: bağlanıyor."
+                        SamsungWifiState.WaitingForApproval -> "UI durumu: TV onayı bekleniyor."
+                        SamsungWifiState.Connected -> "UI durumu: bağlı."
+                        is SamsungWifiState.Reconnecting -> "UI durumu: yeniden bağlanıyor; deneme ${state.attempt}, ${state.delaySeconds} saniye."
+                        is SamsungWifiState.Failed -> "UI durumu: hata - ${state.reason}"
+                    },
+                    host = wifiPreferences.getString("host", null),
+                    tokenPresent = !wifiPreferences.getString("token", null).isNullOrBlank()
+                )
+                mainHandler.post { wifiState.value = state }
+            },
             onToken = { token ->
-                if (token.isBlank()) wifiPreferences.edit().remove("token").commit()
-                else wifiPreferences.edit().putString("token", token).commit()
+                if (token.isNotBlank()) {
+                    val persisted = wifiPreferences.edit().putString("token", token).commit()
+                    wifiDiagnostics.record(
+                        event = "pairing_token_persisted",
+                        level = if (persisted) "INFO" else "ERROR",
+                        message = if (persisted) "TV tarafından verilen eşleşme token'ı kalıcı depoya yazıldı."
+                            else "TV token'ı alındı ancak kalıcı depoya yazılamadı.",
+                        host = wifiPreferences.getString("host", null),
+                        tokenPresent = true,
+                        details = JSONObject().put("persisted", persisted).put("tokenValueLogged", false)
+                    )
+                } else {
+                    // Empty callbacks must never silently erase the last known good pairing.
+                    wifiDiagnostics.record(
+                        "empty_token_callback_ignored", "WARN",
+                        "Boş token callback geldi; kayıtlı eşleşme anahtarı güvenlik için silinmedi.",
+                        host = wifiPreferences.getString("host", null),
+                        tokenPresent = !wifiPreferences.getString("token", null).isNullOrBlank()
+                    )
+                }
             },
             onTvInfo = { info -> mainHandler.post { tvInfo.value = info.orEmpty() } }
         )
@@ -281,11 +349,23 @@ class MainActivity : ComponentActivity() {
                     wifiState = wifiState,
                     initialWifiHost = wifiPreferences.getString("host", "") ?: "",
                     initialWifiToken = wifiPreferences.getString("token", null),
+                    savedWifiTokenPresent = !wifiPreferences.getString("token", null).isNullOrBlank(),
+                    diagnostics = wifiDiagnostics,
+                    diagnosticsVersion = wifiDiagnosticsVersion.intValue,
+                    onExportWifiDiagnostics = ::exportWifiDiagnostics,
+                    onClearWifiDiagnostics = { wifiDiagnostics.clear() },
+                    onResetWifiPairing = ::resetWifiPairing,
                     tvInfo = tvInfo,
                     discoveredIps = discoveredIps,
                     onWifiConnect = { ip ->
-                        wifiPreferences.edit().putString("host", ip.trim()).commit()
-                        wifiClient.connect(ip, wifiPreferences.getString("token", null))
+                        val cleanHost = ip.trim()
+                        wifiPreferences.edit().putString("host", cleanHost).commit()
+                        wifiDiagnostics.record(
+                            "tv_host_saved", "INFO", "TV IP adresi kaydedildi.",
+                            host = cleanHost,
+                            tokenPresent = !wifiPreferences.getString("token", null).isNullOrBlank()
+                        )
+                        wifiClient.connect(cleanHost, wifiPreferences.getString("token", null))
                     },
                     onWifiDisconnect = { wifiClient.disconnect() },
                     onWifiSend = { key -> wifiKeyCode(key)?.let(wifiClient::sendKey) ?: false },
@@ -307,12 +387,46 @@ class MainActivity : ComponentActivity() {
         val savedHost = wifiPreferences.getString("host", null)
         val savedToken = wifiPreferences.getString("token", null)
         if (!savedHost.isNullOrBlank() && !savedToken.isNullOrBlank()) {
+            wifiDiagnostics.record(
+                "app_restore_saved_pairing",
+                "INFO",
+                "Uygulama açıldı; kayıtlı Samsung eşleşmesi otomatik geri yükleniyor.",
+                host = savedHost,
+                tokenPresent = true
+            )
             mainHandler.postDelayed({
                 if (!isFinishing && !isDestroyed) {
                     wifiClient.connect(savedHost, savedToken)
                 }
             }, 500)
+        } else {
+            wifiDiagnostics.record(
+                "app_start_without_pairing",
+                "INFO",
+                "Uygulama açıldı; otomatik Wi-Fi bağlantısı için kayıtlı TV token'ı bulunamadı.",
+                host = savedHost,
+                tokenPresent = false
+            )
         }
+    }
+
+    private fun exportWifiDiagnostics() {
+        exportWifiDiagnosticsLauncher.launch("tv-kumanda-wifi-diagnostics-${System.currentTimeMillis()}.json")
+    }
+
+    private fun resetWifiPairing() {
+        val host = wifiPreferences.getString("host", null)
+        wifiClient.disconnect()
+        val removed = wifiPreferences.edit().remove("token").commit()
+        wifiDiagnostics.record(
+            "pairing_reset_by_user",
+            "WARN",
+            "Kullanıcı eşleşme token'ını açıkça sıfırladı; yeni TV onayı gerekecek.",
+            host = host,
+            tokenPresent = false,
+            details = JSONObject().put("tokenRemovedFromStorage", removed)
+        )
+        if (!host.isNullOrBlank()) wifiClient.connect(host, null)
     }
 
     private fun requestBluetoothHid() {
@@ -369,6 +483,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (::wifiClient.isInitialized) wifiClient.close()
+        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.stopNetworkMonitoring()
         if (::bluetoothClient.isInitialized) bluetoothClient.close()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         super.onDestroy()
