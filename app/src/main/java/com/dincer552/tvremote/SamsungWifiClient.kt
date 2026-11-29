@@ -536,6 +536,7 @@ class SamsungWifiClient(
         }
         reconnectPending = true
         connectionInFlight = false
+        channelConnected = false
         retryCount += 1
         val scheduledAttempt = retryCount
         val delay = when (retryCount) {
@@ -632,7 +633,20 @@ class SamsungWifiClient(
             details = JSONObject().put("expiredCount", expired))
         var sentCount = 0
         for (index in batch.indices) {
-            if (!isCurrentAttempt(generation, attemptId) || !channelConnected) return
+            if (!isCurrentAttempt(generation, attemptId) || !channelConnected) {
+                synchronized(pendingKeyLock) {
+                    for (remaining in batch.size - 1 downTo index) {
+                        if (now - batch[remaining].queuedAtMs <= pendingKeyTtlMs && pendingKeys.size < maxPendingKeys) {
+                            pendingKeys.addFirst(batch[remaining])
+                        }
+                    }
+                }
+                log("queued_key_flush_interrupted", "WARN",
+                    "Tuş kuyruğu gönderilirken bağlantı değişti; henüz gönderilmeyen komutlar saklandı.",
+                    host = host, session = generation, tokenPresent = !token.isNullOrBlank(),
+                    details = JSONObject().put("alreadySentCount", sentCount).put("remainingCount", batch.size - index))
+                return
+            }
             if (webSocket.send(keyPayload(batch[index].code))) {
                 sentCount++
             } else {
@@ -710,7 +724,16 @@ class SamsungWifiClient(
     fun sendKey(code: String): Boolean {
         val generation = sessionId.get()
         val ws = socket
-        if (ws != null && channelConnected && ws.send(keyPayload(code))) return true
+        if (ws != null && channelConnected) {
+            if (ws.send(keyPayload(code))) return true
+            log("key_send_failed", "WARN", "Samsung WebSocket send() false döndürdü; eski kanal geçersiz sayıldı.",
+                host = host, session = generation, tokenPresent = !token.isNullOrBlank(),
+                details = JSONObject().put("socketPresent", true).put("attemptId", activeAttemptId))
+            channelConnected = false
+            connectionInFlight = false
+            if (socket === ws) socket = null
+            ws.cancel()
+        }
 
         val canQueue = !token.isNullOrBlank() || awaitingApproval
         if (!canQueue || isTokenRejected()) {
@@ -753,7 +776,7 @@ class SamsungWifiClient(
         log(
             "client_destroyed",
             "INFO",
-            "Android Activity istemcisi kapatıldı; uygulama yaşam döngüsü nedeniyle WebSocket sonlandırılıyor.",
+            "Samsung bağlantı istemcisi uygulama süreci kapanırken sonlandırılıyor.",
             host = host,
             session = generation,
             tokenPresent = !token.isNullOrBlank(),
