@@ -360,6 +360,7 @@ class MainActivity : ComponentActivity() {
                     initialWifiHost = wifiPreferences.getString("host", "") ?: "",
                     initialWifiToken = wifiPreferences.getString("token", null),
                     savedWifiTokenPresent = wifiTokenPresent.value,
+                    savedWifiTokenRejected = wifiTokenRejected.value,
                     diagnostics = wifiDiagnostics,
                     diagnosticsVersion = wifiDiagnosticsVersion.intValue,
                     onExportWifiDiagnostics = ::exportWifiDiagnostics,
@@ -561,6 +562,7 @@ private fun TvRemoteApp(
     initialWifiHost: String,
     initialWifiToken: String?,
     savedWifiTokenPresent: Boolean,
+    savedWifiTokenRejected: Boolean,
     diagnostics: WifiDiagnostics,
     diagnosticsVersion: Int,
     onExportWifiDiagnostics: () -> Unit,
@@ -716,6 +718,7 @@ private fun TvRemoteApp(
                 tvInfo = tvInfo.value,
                 discoveredIps = discoveredIps.value,
                 savedTokenPresent = savedWifiTokenPresent,
+                savedTokenRejected = savedWifiTokenRejected,
                 onResetPairing = onResetWifiPairing,
                 onOpenSystemTools = { screen = AppScreen.SYSTEM_TOOLS },
                 onDiscover = onWifiDiscover,
@@ -734,6 +737,7 @@ private fun TvRemoteApp(
                 refreshVersion = diagnosticsVersion,
                 tvHost = initialWifiHost.ifBlank { wifiHost },
                 savedTokenPresent = savedWifiTokenPresent,
+                savedTokenRejected = savedWifiTokenRejected,
                 onExportJson = onExportWifiDiagnostics,
                 onClearLogs = onClearWifiDiagnostics,
                 onBack = { screen = AppScreen.REMOTE }
@@ -1670,6 +1674,7 @@ private fun SystemToolsScreen(
     refreshVersion: Int,
     tvHost: String,
     savedTokenPresent: Boolean,
+    savedTokenRejected: Boolean,
     onExportJson: () -> Unit,
     onClearLogs: () -> Unit,
     onBack: () -> Unit
@@ -1688,8 +1693,15 @@ private fun SystemToolsScreen(
                 Text("Eşleşme ve ağ durumu", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 Spacer(Modifier.height(5.dp))
                 Text("TV: " + if (tvHost.isBlank()) "Kayıtlı adres yok" else tvHost, fontSize = 11.sp)
-                Text("Token: " + if (savedTokenPresent) "Cihazda kalıcı kayıtlı" else "Kayıtlı değil",
-                    fontSize = 11.sp, color = if (savedTokenPresent) RemoteGreen else Color(0xFF9A6700))
+                Text(
+                    "Token: " + when {
+                        savedTokenRejected -> "TV tarafından reddedildi · yerelde korundu"
+                        savedTokenPresent -> "Cihazda kalıcı kayıtlı"
+                        else -> "Kayıtlı değil"
+                    },
+                    fontSize = 11.sp,
+                    color = if (savedTokenRejected) Color(0xFFB3261E) else if (savedTokenPresent) RemoteGreen else Color(0xFF9A6700)
+                )
                 Text(
                     "Ağ: " + when {
                         network.optBoolean("wifi") -> "Wi-Fi"
@@ -1770,6 +1782,7 @@ private fun WifiSetupScreen(
     tvInfo: String,
     discoveredIps: List<String>,
     savedTokenPresent: Boolean,
+    savedTokenRejected: Boolean,
     onResetPairing: () -> Unit,
     onOpenSystemTools: () -> Unit,
     onDiscover: () -> Unit,
@@ -1807,17 +1820,21 @@ private fun WifiSetupScreen(
         Surface(color = Color.White, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 Text(
-                    if (savedTokenPresent) "Eşleşme kaydı: kayıtlı token bulundu"
-                    else "Eşleşme kaydı: henüz token yok",
+                    when {
+                        savedTokenRejected -> "Eşleşme kaydı: TV token'ı reddetti"
+                        savedTokenPresent -> "Eşleşme kaydı: token kayıtlı"
+                        else -> "Eşleşme kaydı: henüz token yok"
+                    },
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (savedTokenPresent) RemoteGreen else Color(0xFF9A6700)
                 )
                 Text(
-                    if (savedTokenPresent)
-                        "Normal kopma ve yeniden bağlanmada bu anahtar korunur; TV'den yeniden izin istememelidir."
-                    else
-                        "İlk başarılı TV onayından sonra verilen token otomatik ve kalıcı kaydedilir.",
+                    when {
+                        savedTokenRejected -> "TV bu anahtarı açıkça reddetti. Otomatik deneme durduruldu; token silinmedi. Güvenilir cihaz kaydını kontrol et."
+                        savedTokenPresent -> "Normal kopma ve yeniden bağlanmada bu anahtar korunur; TV'den yeniden izin istememelidir."
+                        else -> "İlk başarılı TV onayından sonra verilen token otomatik ve kalıcı kaydedilir."
+                    },
                     fontSize = 10.sp, color = Color.Gray
                 )
             }
