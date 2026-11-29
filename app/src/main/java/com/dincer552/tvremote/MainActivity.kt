@@ -871,6 +871,24 @@ private fun BluetoothSetupScreen(
         Spacer(Modifier.weight(1f))
         TextButton(onClick = onBack, modifier = Modifier.align(Alignment.End)) { Text("Kumandaya dön") }
     }
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("TV eşleşmesi sıfırlansın mı?") },
+            text = {
+                Text("Kayıtlı token silinir. Sonraki bağlantı ilk eşleştirme gibi çalışır ve TV ekranında yeniden İzin Ver seçmen gerekebilir. Bunu yalnızca TV kayıtlı cihazı reddediyorsa veya TV'nin güvenilir cihaz listesini sildiysen yap.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmReset = false
+                    onResetPairing()
+                }) { Text("Token'ı sıfırla") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) { Text("Vazgeç") }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1635,18 +1653,120 @@ private fun IrInfoScreen(
 
 
 @Composable
+private fun SystemToolsScreen(
+    diagnostics: WifiDiagnostics,
+    refreshVersion: Int,
+    tvHost: String,
+    savedTokenPresent: Boolean,
+    onExportJson: () -> Unit,
+    onClearLogs: () -> Unit,
+    onBack: () -> Unit
+) {
+    val eventCount = remember(refreshVersion) { diagnostics.eventCount() }
+    val recent = remember(refreshVersion) { diagnostics.recentEvents(35) }
+    val network = remember(refreshVersion) { diagnostics.currentNetworkDetails() }
+    var confirmClear by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
+        ScreenHeader("Sistem Araçları", onBack)
+        Text("Samsung TV Wi-Fi bağlantı tanılama", fontSize = 12.sp, color = Color.DarkGray)
+        Spacer(Modifier.height(10.dp))
+        Surface(color = Color.White, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Text("Eşleşme ve ağ durumu", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Spacer(Modifier.height(5.dp))
+                Text("TV: " + if (tvHost.isBlank()) "Kayıtlı adres yok" else tvHost, fontSize = 11.sp)
+                Text("Token: " + if (savedTokenPresent) "Cihazda kalıcı kayıtlı" else "Kayıtlı değil",
+                    fontSize = 11.sp, color = if (savedTokenPresent) RemoteGreen else Color(0xFF9A6700))
+                Text(
+                    "Ağ: " + when {
+                        network.optBoolean("wifi") -> "Wi-Fi"
+                        network.optBoolean("ethernet") -> "Ethernet"
+                        network.optBoolean("cellular") -> "Mobil veri"
+                        else -> "Bilinmiyor / bağlı değil"
+                    } + " · doğrulandı: " + if (network.optBoolean("validated")) "evet" else "hayır",
+                    fontSize = 11.sp
+                )
+                Text("Kaydedilen olay: $eventCount / 500", fontSize = 11.sp, color = Color.Gray)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Button(onClick = onExportJson, modifier = Modifier.fillMaxWidth()) {
+            Text("JSON ÇIKTI AL")
+        }
+        OutlinedButton(onClick = { confirmClear = true }, modifier = Modifier.fillMaxWidth()) {
+            Text("GÜNLÜĞÜ TEMİZLE")
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("Son bağlantı olayları", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text(
+            "Token değeri ve kumanda komutlarının içeriği JSON'a eklenmez. IP, zaman, hata nedeni, WebSocket aşaması, tekrar sayısı ve Android ağ durumu kaydedilir.",
+            fontSize = 10.sp, color = Color.Gray
+        )
+        Spacer(Modifier.height(6.dp))
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (recent.isEmpty()) Text("Henüz bağlantı olayı kaydedilmedi.", fontSize = 11.sp, color = Color.Gray)
+            recent.forEach { item ->
+                Surface(color = Color.White, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(item.optString("event"), fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                                color = when (item.optString("level")) {
+                                    "ERROR" -> Color(0xFFB3261E)
+                                    "WARN" -> Color(0xFF9A6700)
+                                    else -> RemoteInk
+                                })
+                            Text(item.optString("timestamp").take(19).replace('T', ' '), fontSize = 9.sp, color = Color.Gray)
+                        }
+                        Text(item.optString("message"), fontSize = 10.sp, color = Color.DarkGray)
+                        val host = item.optString("tvHost")
+                        val attempt = item.optInt("attempt", 0)
+                        val extra = buildList {
+                            if (host.isNotBlank()) add(host)
+                            if (attempt > 0) add("deneme $attempt")
+                            if (item.has("savedTokenPresent")) add(if (item.optBoolean("savedTokenPresent")) "token var" else "token yok")
+                        }.joinToString(" · ")
+                        if (extra.isNotBlank()) Text(extra, fontSize = 9.sp, color = Color.Gray)
+                    }
+                }
+            }
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Tanılama günlüğü temizlensin mi?") },
+            text = { Text("Kaydedilmiş Wi-Fi olayları silinir. Bundan sonraki bağlantı sorunları yeniden kaydedilmeye devam eder.") },
+            confirmButton = {
+                TextButton(onClick = { confirmClear = false; onClearLogs() }) { Text("Temizle") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) { Text("Vazgeç") }
+            }
+        )
+    }
+}
+
+@Composable
 private fun WifiSetupScreen(
     host: String,
     onHostChange: (String) -> Unit,
     state: SamsungWifiState,
     tvInfo: String,
     discoveredIps: List<String>,
+    savedTokenPresent: Boolean,
+    onResetPairing: () -> Unit,
+    onOpenSystemTools: () -> Unit,
     onDiscover: () -> Unit,
     onConnect: () -> Unit,
     onSelectIp: (String) -> Unit,
     onDisconnect: () -> Unit,
     onBack: () -> Unit
 ) {
+    var confirmReset by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(18.dp)) {
         ScreenHeader("Samsung TV · Wi-Fi", onBack)
         Text("Telefon ve televizyon aynı yerel Wi-Fi/ağ üzerinde olmalı. İlk bağlantıda TV ekranında izin penceresi açılır; kumandayla Allow/İzin Ver seç.", fontSize = 12.sp, color = Color.DarkGray)
@@ -1675,6 +1795,25 @@ private fun WifiSetupScreen(
         Surface(color = Color.White, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 Text(
+                    if (savedTokenPresent) "Eşleşme kaydı: kayıtlı token bulundu"
+                    else "Eşleşme kaydı: henüz token yok",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (savedTokenPresent) RemoteGreen else Color(0xFF9A6700)
+                )
+                Text(
+                    if (savedTokenPresent)
+                        "Normal kopma ve yeniden bağlanmada bu anahtar korunur; TV'den yeniden izin istememelidir."
+                    else
+                        "İlk başarılı TV onayından sonra verilen token otomatik ve kalıcı kaydedilir.",
+                    fontSize = 10.sp, color = Color.Gray
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Surface(color = Color.White, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp)) {
+                Text(
                     when (state) {
                         SamsungWifiState.Disconnected -> "Bağlı değil"
                         SamsungWifiState.Connecting -> "TV aranıyor ve bağlantı kuruluyor…"
@@ -1696,7 +1835,20 @@ private fun WifiSetupScreen(
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onOpenSystemTools, modifier = Modifier.weight(1f)) {
+                Text("SİSTEM ARAÇLARI", fontSize = 10.sp)
+            }
+            OutlinedButton(
+                onClick = { confirmReset = true },
+                enabled = savedTokenPresent,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("EŞLEŞMEYİ SIFIRLA", fontSize = 10.sp)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
         Text("Wi-Fi destek bilgisi", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         Text("Bu bağlantı Samsung Tizen TV'lerin yerel WebSocket kumanda servisini kullanır (genellikle 2016 ve sonrası). Eski Orsay modelleri bu yöntemle uyumlu olmayabilir. Wi-Fi bağlantısı kurulamazsa kızılötesi tuş eşlemesini kullanmaya devam edebilirsin.", fontSize = 11.sp, color = Color.Gray)
         Spacer(Modifier.weight(1f))
