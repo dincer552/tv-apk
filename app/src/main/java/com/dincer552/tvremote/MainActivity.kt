@@ -238,6 +238,18 @@ class MainActivity : ComponentActivity() {
         if (result.resultCode == Activity.RESULT_OK) startBluetoothHidRegistration()
         else bluetoothState.value = BluetoothHidState(BluetoothHidState.Code.BLUETOOTH_OFF, "Bluetooth açılmadı.")
     }
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (::wifiDiagnostics.isInitialized) {
+            wifiDiagnostics.record(
+                "notification_permission_result",
+                if (granted) "INFO" else "WARN",
+                if (granted) "Arka plan bağlantı bildirimi için izin verildi."
+                    else "Bildirim izni verilmedi; bağlantı servisi Android'in aktif uygulamalar ekranında görünür."
+            )
+        }
+    }
     private val discoverableLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -270,6 +282,27 @@ class MainActivity : ComponentActivity() {
                 wifiTokenRejected.value = rejected
             }
         )
+        val savedHostForKeepAlive = wifiPreferences.getString("host", null)
+        val savedTokenForKeepAlive = wifiPreferences.getString("token", null)
+        val savedTokenRejectedForKeepAlive = wifiPreferences.getBoolean("token_rejected", false)
+        if (!savedHostForKeepAlive.isNullOrBlank() &&
+            !savedTokenForKeepAlive.isNullOrBlank() &&
+            !savedTokenRejectedForKeepAlive
+        ) {
+            runCatching { TvRemoteKeepAliveService.start(this) }
+                .onFailure {
+                    wifiDiagnostics.record(
+                        "keepalive_service_start_failed", "ERROR",
+                        "Arka plan bağlantı servisi başlatılamadı.",
+                        details = WifiDiagnostics.exceptionDetails(it)
+                    )
+                }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
         wifiDiagnostics.record("activity_created", "INFO", "MainActivity oluşturuldu; Samsung bağlantısı Application yaşam döngüsünden bağımsız tutuluyor.",
             details = JSONObject().put("savedInstanceStatePresent", savedInstanceState != null)
                 .put("isTaskRoot", isTaskRoot).put("taskId", taskId))
@@ -334,9 +367,21 @@ class MainActivity : ComponentActivity() {
                             host = cleanHost,
                             tokenPresent = !wifiPreferences.getString("token", null).isNullOrBlank()
                         )
+                        runCatching { TvRemoteKeepAliveService.start(this@MainActivity) }
+                            .onFailure {
+                                wifiDiagnostics.record(
+                                    "keepalive_service_start_failed", "ERROR",
+                                    "TV bağlantı servisi başlatılamadı.",
+                                    host = cleanHost,
+                                    details = WifiDiagnostics.exceptionDetails(it)
+                                )
+                            }
                         wifiClient.connect(cleanHost, wifiPreferences.getString("token", null))
                     },
-                    onWifiDisconnect = { wifiClient.disconnect() },
+                    onWifiDisconnect = {
+                        wifiClient.disconnect()
+                        TvRemoteKeepAliveService.stop(this@MainActivity)
+                    },
                     onWifiSend = { key -> wifiKeyCode(key)?.let(wifiClient::sendKey) ?: false },
                     onWifiDiscover = {
                         Thread {
