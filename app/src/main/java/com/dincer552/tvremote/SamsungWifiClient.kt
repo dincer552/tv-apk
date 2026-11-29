@@ -132,7 +132,7 @@ class SamsungWifiClient(
         token = cleanToken
         approved = cleanToken != null
         channelConnected = false
-        connectionInFlight = false
+        connectionInFlight = true
         awaitingApproval = false
         pairingTimeoutTask?.cancel(false)
         pairingTimeoutTask = null
@@ -162,6 +162,7 @@ class SamsungWifiClient(
             val currentHost = host ?: return@execute
             val wifiNetwork = diagnostics.currentWifiNetwork()
             if (wifiNetwork == null) {
+                connectionInFlight = false
                 log("connect_waiting_for_wifi", "WARN",
                     "Yerel Wi-Fi ağı henüz hazır değil; TV bağlantısı mobil veri üzerinden denenmedi.",
                     host = currentHost, session = generation, attempt = retryCount + 1,
@@ -563,6 +564,7 @@ class SamsungWifiClient(
             reconnectPending = false
             retryTask = null
             if (isCurrent(generation) && approved) {
+                connectionInFlight = true
                 log("reconnect_attempt", "INFO", "Otomatik yeniden bağlantı denemesi başladı.",
                     host = host, session = generation, attempt = scheduledAttempt, tokenPresent = true,
                     details = JSONObject().put("actualStartElapsedMs", SystemClock.elapsedRealtime())
@@ -671,8 +673,10 @@ class SamsungWifiClient(
     fun onWifiNetworkLost() {
         val generation = sessionId.get()
         val hadSocket = socket != null || connectionInFlight
+        val wasAwaitingApproval = awaitingApproval
         channelConnected = false
         connectionInFlight = false
+        awaitingApproval = false
         activeAttemptId = attemptCounter.incrementAndGet() // invalidate callbacks from the lost network
         handshakeTask?.cancel(false)
         handshakeTask = null
@@ -685,6 +689,9 @@ class SamsungWifiClient(
             host = host, session = generation, tokenPresent = !token.isNullOrBlank(),
             details = JSONObject().put("hadSocketOrAttempt", hadSocket))
         if (approved) scheduleReconnect(generation, "Telefonun Wi-Fi ağı geçici olarak kayboldu.")
+        else if (wasAwaitingApproval) publishState(SamsungWifiState.Failed(
+            "Wi-Fi bağlantısı TV eşleştirme onayı sırasında kesildi. Token silinmedi; Wi-Fi geri geldikten sonra bağlantıyı yeniden başlat."
+        ))
     }
 
     fun onWifiNetworkAvailable() {
@@ -693,6 +700,7 @@ class SamsungWifiClient(
         retryTask?.cancel(false)
         retryTask = null
         reconnectPending = false
+        connectionInFlight = true
         log("remote_wifi_network_restored", "INFO",
             "Yerel Wi-Fi tekrar kullanılabilir; bekleyen yeniden bağlanma gecikmesi kaldırıldı.",
             host = host, session = generation, tokenPresent = !token.isNullOrBlank())
