@@ -205,7 +205,7 @@ class WifiDiagnostics(
 
     private fun redactSecrets(value: String): String {
         return value
-            .replace(Regex("""(?i)(token=)[^&\\s"']+"""), "$1<redacted>")
+            .replace(Regex("""(?i)(token=)[^&\s"']+"""), "$1<redacted>")
             .replace(Regex("(?i)(authorization\\s*[:=]\\s*)(bearer\\s+)?[^\\s,;]+"), "$1<redacted>")
     }
 
