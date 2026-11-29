@@ -156,7 +156,7 @@ object SamsungIr {
 
 private enum class AppScreen {
     REMOTE, BUTTON_LIST, BUTTON_SETTINGS, IR_INFO, WIFI_SETUP, BLUETOOTH_SETUP,
-    AC_BUTTON_LIST, AC_BUTTON_SETTINGS
+    AC_BUTTON_LIST, AC_BUTTON_SETTINGS, SYSTEM_TOOLS
 }
 private enum class ConnectionMode { WIFI, BLUETOOTH, IR }
 private enum class DeviceMode { TV, AIR_CONDITIONER }
@@ -548,6 +548,12 @@ private fun TvRemoteApp(
     wifiState: androidx.compose.runtime.MutableState<SamsungWifiState>,
     initialWifiHost: String,
     initialWifiToken: String?,
+    savedWifiTokenPresent: Boolean,
+    diagnostics: WifiDiagnostics,
+    diagnosticsVersion: Int,
+    onExportWifiDiagnostics: () -> Unit,
+    onClearWifiDiagnostics: () -> Unit,
+    onResetWifiPairing: () -> Unit,
     tvInfo: androidx.compose.runtime.MutableState<String>,
     discoveredIps: androidx.compose.runtime.MutableState<List<String>>,
     onWifiConnect: (String) -> Unit,
@@ -640,6 +646,7 @@ private fun TvRemoteApp(
                         onOpenInfo = { screen = AppScreen.IR_INFO },
                         onOpenWifi = { screen = AppScreen.WIFI_SETUP },
                         onOpenBluetooth = { screen = AppScreen.BLUETOOTH_SETUP; onBluetoothStart() },
+                        onOpenSystemTools = { screen = AppScreen.SYSTEM_TOOLS },
                         wifiConnected = wifiState.value is SamsungWifiState.Connected,
                         mode = selectedMode,
                         onModeChange = { mode ->
@@ -696,6 +703,9 @@ private fun TvRemoteApp(
                 state = wifiState.value,
                 tvInfo = tvInfo.value,
                 discoveredIps = discoveredIps.value,
+                savedTokenPresent = savedWifiTokenPresent,
+                onResetPairing = onResetWifiPairing,
+                onOpenSystemTools = { screen = AppScreen.SYSTEM_TOOLS },
                 onDiscover = onWifiDiscover,
                 onConnect = { onWifiConnect(wifiHost) },
                 onSelectIp = { wifiHost = it; onWifiConnect(it) },
@@ -705,6 +715,15 @@ private fun TvRemoteApp(
             AppScreen.BLUETOOTH_SETUP -> BluetoothSetupScreen(
                 state = bluetoothState.value,
                 onStart = onBluetoothStart,
+                onBack = { screen = AppScreen.REMOTE }
+            )
+            AppScreen.SYSTEM_TOOLS -> SystemToolsScreen(
+                diagnostics = diagnostics,
+                refreshVersion = diagnosticsVersion,
+                tvHost = initialWifiHost.ifBlank { wifiHost },
+                savedTokenPresent = savedWifiTokenPresent,
+                onExportJson = onExportWifiDiagnostics,
+                onClearLogs = onClearWifiDiagnostics,
                 onBack = { screen = AppScreen.REMOTE }
             )
             AppScreen.AC_BUTTON_LIST -> AcButtonListScreen(
@@ -1161,6 +1180,7 @@ private fun RemoteScreen(
     onOpenInfo: () -> Unit,
     onOpenWifi: () -> Unit,
     onOpenBluetooth: () -> Unit,
+    onOpenSystemTools: () -> Unit,
     wifiConnected: Boolean,
     onSelectAirConditioner: () -> Unit,
     mode: ConnectionMode,
@@ -1196,6 +1216,10 @@ private fun RemoteScreen(
                     DropdownMenuItem(
                         text = { Text("IR verici bilgisi") },
                         onClick = { menuExpanded = false; onOpenInfo() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Sistem Araçları") },
+                        onClick = { menuExpanded = false; onOpenSystemTools() }
                     )
                 }
             }
