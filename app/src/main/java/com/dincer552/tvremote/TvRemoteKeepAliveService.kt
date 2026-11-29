@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 
 /**
@@ -20,6 +21,7 @@ import androidx.core.content.ContextCompat
  */
 class TvRemoteKeepAliveService : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
+    private var cpuWakeLock: PowerManager.WakeLock? = null
     private var foregroundStarted = false
 
     override fun onCreate() {
@@ -27,6 +29,7 @@ class TvRemoteKeepAliveService : Service() {
         createNotificationChannel()
         startAsForeground()
         acquireWifiLock()
+        acquireCpuWakeLock()
         diagnostics("keepalive_service_created", "Arka plan TV bağlantı servisi başlatıldı.")
     }
 
@@ -40,6 +43,7 @@ class TvRemoteKeepAliveService : Service() {
 
         if (!foregroundStarted) startAsForeground()
         acquireWifiLock()
+        acquireCpuWakeLock()
         diagnostics(
             if (intent?.action == ACTION_BOOT_RESTORE) "keepalive_boot_restore" else "keepalive_service_active",
             "Samsung TV bağlantısı Activity kapansa da uygulama servisi üzerinden korunuyor."
@@ -60,7 +64,7 @@ class TvRemoteKeepAliveService : Service() {
         val notification = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_view)
             .setContentTitle("Samsung TV Kumanda")
-            .setContentText("TV bağlantısı arka planda korunuyor; koparsa otomatik bağlanacak.")
+            .setContentText("Arka plan bağlantısı korunuyor. Sürekli açık tutmak pil tüketimini artırabilir.")
             .setContentIntent(contentIntent)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setOngoing(true)
@@ -97,6 +101,25 @@ class TvRemoteKeepAliveService : Service() {
         }
     }
 
+    private fun acquireCpuWakeLock() {
+        val manager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        if (cpuWakeLock?.isHeld == true) return
+        cpuWakeLock = runCatching {
+            manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tvremote:ws-session").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.onFailure {
+            diagnostics("keepalive_cpu_lock_failed", "WebSocket zamanlayıcısı için işlemci kilidi alınamadı: ${it.javaClass.simpleName}")
+        }.getOrNull()
+        if (cpuWakeLock?.isHeld == true) {
+            diagnostics(
+                "keepalive_cpu_lock_acquired",
+                "Ekran kapalıyken 15 saniyelik WebSocket ping ve yeniden deneme zamanlayıcısı çalışır tutuluyor; pil tüketimi artabilir."
+            )
+        }
+    }
+
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java)
@@ -124,6 +147,10 @@ class TvRemoteKeepAliveService : Service() {
             wifiLock?.let { if (it.isHeld) it.release() }
         }
         wifiLock = null
+        runCatching {
+            cpuWakeLock?.let { if (it.isHeld) it.release() }
+        }
+        cpuWakeLock = null
         diagnostics("keepalive_service_destroyed", "Arka plan TV bağlantı servisi kapatıldı; Wi-Fi kilidi bırakıldı.")
         super.onDestroy()
     }
