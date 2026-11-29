@@ -377,6 +377,31 @@ class SamsungWifiClient(
                                     publishState(SamsungWifiState.Failed("TV eşleştirme isteğinin süresi doldu. Yeniden bağlanıp TV'de İzin Ver seç."))
                                 }
                             }
+                            "ms.channel.disconnect" -> {
+                                log(
+                                    "tv_channel_disconnect",
+                                    "WARN",
+                                    "Samsung TV aktif kumanda kanalını sonlandırdı; kayıtlı eşleşme korunarak yeniden bağlanılacak.",
+                                    host = currentHost,
+                                    session = generation,
+                                    attempt = retryCount + 1,
+                                    tokenPresent = !token.isNullOrBlank(),
+                                    details = JSONObject()
+                                        .put("attemptId", attemptId)
+                                        .put("network", networkDetails())
+                                )
+                                if (approved) {
+                                    channelConnected = false
+                                    connectionInFlight = false
+                                    scheduleReconnect(generation, "Samsung TV kumanda kanalını kapattı.")
+                                    webSocket.close(4003, "Samsung channel disconnect")
+                                } else {
+                                    invalidateSession(generation)
+                                    publishState(SamsungWifiState.Failed(
+                                        "Samsung TV bağlantıyı kapattı. Tekrar bağlanıp TV'de İzin Ver seç."
+                                    ))
+                                }
+                            }
                             "ms.error" -> {
                                 val error = json.optJSONObject("error")
                                 val errorCode = error?.optInt("code") ?: 0
