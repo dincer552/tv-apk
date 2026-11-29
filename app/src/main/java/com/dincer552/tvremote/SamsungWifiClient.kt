@@ -312,7 +312,7 @@ class SamsungWifiClient(
                                     details = JSONObject()
                                         .put("attemptId", attemptId)
                                         .put("messageTopLevelKeys", json.keys().asSequence().toList())
-                                        .put("dataKeys", json.optJSONObject("data")?.keys()?.asSequence()?.toList() ?: emptyList())
+                                        .put("dataKeys", jsonKeys(json.optJSONObject("data")) )
                                         .put("network", networkDetails()))
                                 if (approved) {
                                     scheduleReconnect(generation, "TV kanal zaman aşımı bildirdi.")
@@ -628,6 +628,15 @@ class SamsungWifiClient(
                     .put("network", networkDetails()))
             null
         }
+    }
+
+    private fun jsonKeys(value: JSONObject?): JSONArray {
+        val result = org.json.JSONArray()
+        if (value != null) {
+            val iterator = value.keys()
+            while (iterator.hasNext()) result.put(iterator.next())
+        }
+        return result
     }
 
     private fun networkDetails(): JSONObject = diagnostics.currentNetworkDetails()
