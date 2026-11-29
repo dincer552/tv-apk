@@ -469,7 +469,20 @@ class SamsungWifiClient(
 
     fun close() {
         closed = true
-        disconnect(resetState = false)
+        val generation = sessionId.incrementAndGet()
+        cancelPendingTasks()
+        log(
+            "client_destroyed",
+            "INFO",
+            "Android Activity istemcisi kapatıldı; uygulama yaşam döngüsü nedeniyle WebSocket sonlandırılıyor.",
+            host = host,
+            session = generation,
+            tokenPresent = !token.isNullOrBlank(),
+            details = JSONObject().put("socketWasPresent", socket != null)
+        )
+        socket?.close(1000, "activity destroyed")
+        socket = null
+        approved = false
         scheduler.shutdownNow()
         http.dispatcher.executorService.shutdown()
         http.connectionPool.evictAll()
