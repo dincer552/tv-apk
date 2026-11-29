@@ -6,7 +6,6 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.SystemClock
-import android.provider.Settings
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
@@ -92,12 +91,12 @@ class WifiDiagnostics(
             .put("elapsedRealtimeMs", SystemClock.elapsedRealtime())
             .put("level", level)
             .put("event", event)
-            .put("message", message)
-        host?.let { item.put("tvHost", it) }
+            .put("message", redactSecrets(message))
+        host?.let { item.put("tvHost", redactSecrets(it)) }
         sessionId?.let { item.put("sessionId", it) }
         attempt?.let { item.put("attempt", it) }
         tokenPresent?.let { item.put("savedTokenPresent", it) }
-        details?.let { item.put("details", JSONObject(details.toString())) }
+        details?.let { item.put("details", sanitizeObject(JSONObject(details.toString()))) }
 
         synchronized(lock) {
             val old = runCatching { JSONArray(prefs.getString(KEY_EVENTS, "[]") ?: "[]") }.getOrDefault(JSONArray())
@@ -129,7 +128,7 @@ class WifiDiagnostics(
         record("diagnostics_cleared", "INFO", "Kullanıcı tanılama günlüğünü temizledi.")
     }
 
-    fun exportJson(tvHost: String?, savedTokenPresent: Boolean): String {
+    fun exportJson(tvHost: String?, savedTokenPresent: Boolean, savedTokenRejected: Boolean): String {
         val events = synchronized(lock) {
             runCatching { JSONArray(prefs.getString(KEY_EVENTS, "[]") ?: "[]") }.getOrDefault(JSONArray())
         }
@@ -144,6 +143,7 @@ class WifiDiagnostics(
             .put("deviceModel", Build.MODEL)
             .put("tvHost", tvHost ?: JSONObject.NULL)
             .put("savedTokenPresent", savedTokenPresent)
+            .put("savedTokenRejected", savedTokenRejected)
             .put("eventCount", events.length())
             .put("networkNow", currentNetworkDetails())
             .put("events", events)
@@ -169,12 +169,54 @@ class WifiDiagnostics(
             .put("metered", !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
     }
 
+    private fun sanitizeObject(source: JSONObject): JSONObject {
+        val clean = JSONObject()
+        val keys = source.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val normalized = key.lowercase()
+            val value = source.opt(key)
+            val safeValue = when {
+                normalized in setOf("token", "access_token", "refresh_token", "authorization", "bearer", "password", "tokenvalue") ->
+                    "<redacted>"
+                value is JSONObject -> sanitizeObject(value)
+                value is JSONArray -> sanitizeArray(value)
+                value is String -> redactSecrets(value)
+                else -> value
+            }
+            clean.put(key, safeValue)
+        }
+        return clean
+    }
+
+    private fun sanitizeArray(source: JSONArray): JSONArray {
+        val clean = JSONArray()
+        for (i in 0 until source.length()) {
+            val value = source.opt(i)
+            clean.put(when (value) {
+                is JSONObject -> sanitizeObject(value)
+                is JSONArray -> sanitizeArray(value)
+                is String -> redactSecrets(value)
+                else -> value
+            })
+        }
+        return clean
+    }
+
+    private fun redactSecrets(value: String): String {
+        return value
+            .replace(Regex("""(?i)(token=)[^&\\s"']+"""), "$1<redacted>")
+            .replace(Regex("(?i)(authorization\\s*[:=]\\s*)(bearer\\s+)?[^\\s,;]+"), "$1<redacted>")
+    }
+
     companion object {
         private const val KEY_EVENTS = "events"
 
         fun exceptionDetails(error: Throwable): JSONObject =
             JSONObject()
                 .put("exceptionClass", error.javaClass.name)
-                .put("exceptionMessage", error.message ?: "")
+                .put("exceptionMessage", error.message?.let {
+                    it.replace(Regex("""(?i)(token=)[^&\\s"']+"""), "$1<redacted>")
+                } ?: "")
     }
 }
