@@ -1909,6 +1909,12 @@ private fun WifiSetupScreen(
         Spacer(Modifier.height(10.dp))
         Text("Wi-Fi destek bilgisi", fontWeight = FontWeight.Bold, fontSize = 13.sp)
         Text("Bu bağlantı Samsung Tizen TV'lerin yerel WebSocket kumanda servisini kullanır (genellikle 2016 ve sonrası). Eski Orsay modelleri bu yöntemle uyumlu olmayabilir. Wi-Fi bağlantısı kurulamazsa kızılötesi tuş eşlemesini kullanmaya devam edebilirsin.", fontSize = 11.sp, color = Color.Gray)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Arka planda bağlantı: Uygulama artık sürekli çalışan bağlantı servisi ve Wi-Fi kilidi kullanır. Telefon yeniden başlatıldığında kayıtlı TV eşleşmesi otomatik geri yüklenir. Xiaomi'de Ayarlar > Uygulamalar > İzinler > Arka planda otomatik başlatma bölümünden TV Kumanda'yı aç; Pil tasarrufu ayarını da Kısıtlama yok yap.",
+            fontSize = 10.sp,
+            color = Color.Gray
+        )
         Spacer(Modifier.weight(1f))
         TextButton(onClick = onBack, modifier = Modifier.align(Alignment.End)) { Text("Kumandaya dön") }
     }
