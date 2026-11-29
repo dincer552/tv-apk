@@ -452,6 +452,7 @@ class SamsungWifiClient(
         ))
     }
 
+    @Synchronized
     private fun scheduleReconnect(generation: Long, reason: String) {
         if (!isCurrent(generation) || !approved) {
             if (isCurrent(generation)) {
