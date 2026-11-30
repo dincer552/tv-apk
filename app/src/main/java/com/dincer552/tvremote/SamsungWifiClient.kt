@@ -65,7 +65,7 @@ class SamsungWifiClient(
         .sslSocketFactory(sslSocketFactory, trustManager)
         .hostnameVerifier { _, _ -> true }
         .connectTimeout(5, TimeUnit.SECONDS)
-        .pingInterval(15, TimeUnit.SECONDS)
+        .pingInterval(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
     private val infoHttpBase = OkHttpClient.Builder()
