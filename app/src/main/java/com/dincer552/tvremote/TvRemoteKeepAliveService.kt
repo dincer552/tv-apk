@@ -5,31 +5,24 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import androidx.core.content.ContextCompat
 
 /**
  * Keeps the local Samsung TV session alive after the Activity is no longer visible.
- * The Wi-Fi high-performance lock is held only while the user has an active TV
- * remote session; Android still controls Doze and OEM power-management policies.
+ * No permanent CPU/Wi-Fi wake locks are held. Android manages background scheduling,
+ * while the foreground service keeps the session process eligible to run.
  */
 class TvRemoteKeepAliveService : Service() {
-    private var wifiLock: WifiManager.WifiLock? = null
-    private var cpuWakeLock: PowerManager.WakeLock? = null
     private var foregroundStarted = false
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
         startAsForeground()
-        acquireWifiLock()
-        acquireCpuWakeLock()
         diagnostics("keepalive_service_created", "Arka plan TV bağlantı servisi başlatıldı.")
     }
 
@@ -42,8 +35,6 @@ class TvRemoteKeepAliveService : Service() {
         }
 
         if (!foregroundStarted) startAsForeground()
-        acquireWifiLock()
-        acquireCpuWakeLock()
         diagnostics(
             if (intent?.action == ACTION_BOOT_RESTORE) "keepalive_boot_restore" else "keepalive_service_active",
             "Samsung TV bağlantısı Activity kapansa da uygulama servisi üzerinden korunuyor."
@@ -83,43 +74,6 @@ class TvRemoteKeepAliveService : Service() {
         foregroundStarted = true
     }
 
-    @Suppress("DEPRECATION")
-    private fun acquireWifiLock() {
-        val manager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            ?: return
-        if (wifiLock?.isHeld == true) return
-        wifiLock = runCatching {
-            manager.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "tvremote:keepalive").apply {
-                setReferenceCounted(false)
-                acquire()
-            }
-        }.onFailure {
-            diagnostics("keepalive_wifi_lock_failed", "Wi-Fi sürekli bağlantı kilidi alınamadı: ${it.javaClass.simpleName}")
-        }.getOrNull()
-        if (wifiLock?.isHeld == true) {
-            diagnostics("keepalive_wifi_lock_acquired", "Wi-Fi ekran kapalıyken de aktif kalacak şekilde kilitlendi.")
-        }
-    }
-
-    private fun acquireCpuWakeLock() {
-        val manager = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-        if (cpuWakeLock?.isHeld == true) return
-        cpuWakeLock = runCatching {
-            manager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tvremote:ws-session").apply {
-                setReferenceCounted(false)
-                acquire()
-            }
-        }.onFailure {
-            diagnostics("keepalive_cpu_lock_failed", "WebSocket zamanlayıcısı için işlemci kilidi alınamadı: ${it.javaClass.simpleName}")
-        }.getOrNull()
-        if (cpuWakeLock?.isHeld == true) {
-            diagnostics(
-                "keepalive_cpu_lock_acquired",
-                "Ekran kapalıyken 15 saniyelik WebSocket ping ve yeniden deneme zamanlayıcısı çalışır tutuluyor; pil tüketimi artabilir."
-            )
-        }
-    }
-
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = getSystemService(NotificationManager::class.java)
@@ -143,15 +97,7 @@ class TvRemoteKeepAliveService : Service() {
     }
 
     override fun onDestroy() {
-        runCatching {
-            wifiLock?.let { if (it.isHeld) it.release() }
-        }
-        wifiLock = null
-        runCatching {
-            cpuWakeLock?.let { if (it.isHeld) it.release() }
-        }
-        cpuWakeLock = null
-        diagnostics("keepalive_service_destroyed", "Arka plan TV bağlantı servisi kapatıldı; Wi-Fi kilidi bırakıldı.")
+        diagnostics("keepalive_service_destroyed", "Arka plan TV bağlantı servisi kapatıldı; kalıcı CPU/Wi-Fi kilidi kullanılmadı.")
         super.onDestroy()
     }
 
