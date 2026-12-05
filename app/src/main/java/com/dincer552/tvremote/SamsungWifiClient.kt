@@ -968,11 +968,11 @@ class SamsungWifiClient(
 
     fun sendText(text: String): Boolean {
         val ws = socket
-        if (ws == null || !channelConnected || imeSupported == false) {
+        if (ws == null || !channelConnected) {
             log(
                 "ime_text_send_blocked",
                 "WARN",
-                "TV'ye metin gönderilemedi; WebSocket bağlı değil veya TV metin senkronizasyonunu desteklemiyor.",
+                "TV'ye metin gönderilemedi; Samsung WebSocket kanalı bağlı değil.",
                 tokenPresent = !token.isNullOrBlank(),
                 details = JSONObject()
                     .put("socketPresent", ws != null)
