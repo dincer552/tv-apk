@@ -97,6 +97,7 @@ class SamsungWifiClient(
     @Volatile private var pairingTimeoutTask: ScheduledFuture<*>? = null
     @Volatile private var imeSupported: Boolean? = null
     @Volatile private var imeActive = false
+    @Volatile private var imeTextPrimed = false
     private data class PendingKey(val code: String, val queuedAtMs: Long)
     private val pendingKeyLock = Any()
     private val pendingKeys = ArrayDeque<PendingKey>()
@@ -146,6 +147,7 @@ class SamsungWifiClient(
         connectedAtMs = 0L
         socketOpenedAtMs = 0L
         imeSupported = null
+        imeTextPrimed = false
         onImeSupported(null)
         publishImeActive(false, "connection_reset", generation)
 
@@ -937,6 +939,7 @@ class SamsungWifiClient(
     ) {
         if (imeActive == active) return
         imeActive = active
+        imeTextPrimed = false
         if (active && imeSupported != true) {
             imeSupported = true
             onImeSupported(true)
@@ -984,6 +987,24 @@ class SamsungWifiClient(
             return false
         }
 
+        if (!imeTextPrimed) {
+            val textReceived = JSONObject()
+                .put("method", "ms.channel.emit")
+                .put(
+                    "params",
+                    JSONObject()
+                        .put("event", "custom.remote.textReceived")
+                        .put("to", "broadcast")
+                )
+                .toString()
+            val announced = runCatching { ws.send(textReceived) }.getOrDefault(false)
+            if (!announced) {
+                log("ime_text_announce_failed", "WARN", "İlk metin öncesi Samsung textReceived yayını gönderilemedi.")
+                return false
+            }
+            imeTextPrimed = true
+        }
+
         val sent = runCatching { ws.send(inputPayload(text)) }.getOrDefault(false)
         log(
             if (sent) "ime_text_send_queued" else "ime_text_send_failed",
@@ -1008,7 +1029,10 @@ class SamsungWifiClient(
             .put("params", JSONObject().put("TypeOfRemote", "SendInputEnd"))
             .toString()
         val sent = runCatching { ws.send(payload) }.getOrDefault(false)
-        if (sent) log("ime_input_finished", "INFO", "TV metin giriş oturumu sonlandırma komutu gönderildi.")
+        if (sent) {
+            imeTextPrimed = false
+            log("ime_input_finished", "INFO", "TV metin giriş oturumu sonlandırma komutu gönderildi.")
+        }
         return sent
     }
 
