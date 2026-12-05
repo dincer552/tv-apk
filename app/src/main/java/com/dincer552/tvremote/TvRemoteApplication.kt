@@ -19,8 +19,12 @@ class TvRemoteApplication : Application() {
 
     @Volatile private var currentState: SamsungWifiState = SamsungWifiState.Disconnected
     @Volatile private var currentTvInfo: String? = null
+    @Volatile private var currentKeyboardActive = false
+    @Volatile private var currentImeSupported: Boolean? = null
     @Volatile private var stateObserver: ((SamsungWifiState) -> Unit)? = null
     @Volatile private var tvInfoObserver: ((String?) -> Unit)? = null
+    @Volatile private var keyboardObserver: ((Boolean) -> Unit)? = null
+    @Volatile private var imeSupportObserver: ((Boolean?) -> Unit)? = null
     @Volatile private var diagnosticsObserver: (() -> Unit)? = null
     @Volatile private var pairingObserver: ((Boolean, Boolean) -> Unit)? = null
     @Volatile private var observerOwner: Any? = null
@@ -86,6 +90,14 @@ class TvRemoteApplication : Application() {
             onTvInfo = { info ->
                 currentTvInfo = info
                 mainHandler.post { tvInfoObserver?.invoke(info) }
+            },
+            onKeyboardState = { active ->
+                currentKeyboardActive = active
+                mainHandler.post { keyboardObserver?.invoke(active) }
+            },
+            onImeSupported = { supported ->
+                currentImeSupported = supported
+                mainHandler.post { imeSupportObserver?.invoke(supported) }
             }
         )
 
@@ -120,18 +132,24 @@ class TvRemoteApplication : Application() {
         owner: Any,
         onState: (SamsungWifiState) -> Unit,
         onTvInfo: (String?) -> Unit,
+        onKeyboardState: (Boolean) -> Unit,
+        onImeSupported: (Boolean?) -> Unit,
         onDiagnosticsChanged: () -> Unit,
         onPairingChanged: (Boolean, Boolean) -> Unit
     ) {
         observerOwner = owner
         stateObserver = onState
         tvInfoObserver = onTvInfo
+        keyboardObserver = onKeyboardState
+        imeSupportObserver = onImeSupported
         diagnosticsObserver = onDiagnosticsChanged
         pairingObserver = onPairingChanged
         wifiDiagnostics.setOnChanged { mainHandler.post { diagnosticsObserver?.invoke() } }
 
         onState(currentState)
         onTvInfo(currentTvInfo)
+        onKeyboardState(currentKeyboardActive)
+        onImeSupported(currentImeSupported)
         onPairingChanged(
             !wifiPreferences.getString("token", null).isNullOrBlank(),
             wifiPreferences.getBoolean("token_rejected", false)
@@ -143,6 +161,8 @@ class TvRemoteApplication : Application() {
         observerOwner = null
         stateObserver = null
         tvInfoObserver = null
+        keyboardObserver = null
+        imeSupportObserver = null
         diagnosticsObserver = null
         pairingObserver = null
         wifiDiagnostics.setOnChanged {}
