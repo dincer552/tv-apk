@@ -51,7 +51,9 @@ class SamsungWifiClient(
     private val onTokenRejected: (Boolean) -> Unit,
     private val onState: (SamsungWifiState) -> Unit,
     private val onToken: (String) -> Unit,
-    private val onTvInfo: (String?) -> Unit
+    private val onTvInfo: (String?) -> Unit,
+    private val onKeyboardState: (Boolean) -> Unit,
+    private val onImeSupported: (Boolean?) -> Unit
 ) {
     private val trustManager = object : X509TrustManager {
         override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = Unit
@@ -93,6 +95,8 @@ class SamsungWifiClient(
     @Volatile private var connectionInFlight = false
     @Volatile private var awaitingApproval = false
     @Volatile private var pairingTimeoutTask: ScheduledFuture<*>? = null
+    @Volatile private var imeSupported: Boolean? = null
+    @Volatile private var imeActive = false
     private data class PendingKey(val code: String, val queuedAtMs: Long)
     private val pendingKeyLock = Any()
     private val pendingKeys = ArrayDeque<PendingKey>()
@@ -141,6 +145,9 @@ class SamsungWifiClient(
         reconnectPending = false
         connectedAtMs = 0L
         socketOpenedAtMs = 0L
+        imeSupported = null
+        onImeSupported(null)
+        publishImeActive(false, "connection_reset", generation)
 
         log(
             "connect_requested",
@@ -199,14 +206,18 @@ class SamsungWifiClient(
                     .put("network", networkDetails())
             )
 
-            // TV metadata is diagnostic only. Port 8001 failing must not prevent the
-            // actual remote-control WebSocket on port 8002 from being attempted.
-            Thread({
-                if (isCurrentAttempt(generation, attemptId)) {
-                    val info = fetchTvInfo(currentHost, generation, attemptId, infoHttp)
-                    if (isCurrentAttempt(generation, attemptId)) onTvInfo(info)
-                }
-            }, "tv-info-probe-$attemptId").start()
+            // Port 8001 is metadata-only. It must never block the control socket.
+            // Re-probing it on every failed retry caused many redundant 2-second
+            // timeouts in the last diagnostics, so inspect on the first attempt and
+            // every fifth retry only.
+            if (attemptId == 1L || attemptId % 5L == 0L) {
+                Thread({
+                    if (isCurrentAttempt(generation, attemptId)) {
+                        val info = fetchTvInfo(currentHost, generation, attemptId, infoHttp)
+                        if (isCurrentAttempt(generation, attemptId)) onTvInfo(info)
+                    }
+                }, "tv-info-probe-$attemptId").start()
+            }
 
             val displayName = Base64.getEncoder().encodeToString("TV Kumanda".toByteArray(Charsets.UTF_8))
             val url = "wss://$currentHost:8002/api/v2/channels/samsung.remote.control?name=" +
@@ -358,6 +369,12 @@ class SamsungWifiClient(
                                     tokenPresent = !token.isNullOrBlank(),
                                     details = JSONObject().put("attemptId", attemptId).put("savedTokenWasSent", token != null))
                             }
+                            "ms.remote.imeStart", "ms.remote.imeUpdate" -> {
+                                publishImeActive(true, event, generation, attemptId)
+                            }
+                            "ms.remote.imeDone", "ms.remote.imeEnd" -> {
+                                publishImeActive(false, event, generation, attemptId)
+                            }
                             "ms.channel.timeOut" -> {
                                 log("tv_channel_timeout", "WARN", "TV ms.channel.timeOut olayı gönderdi.",
                                     host = currentHost, session = generation, attempt = retryCount + 1,
@@ -390,6 +407,7 @@ class SamsungWifiClient(
                                         .put("attemptId", attemptId)
                                         .put("network", networkDetails())
                                 )
+                                publishImeActive(false, event, generation, attemptId)
                                 if (approved) {
                                     channelConnected = false
                                     connectionInFlight = false
@@ -440,6 +458,7 @@ class SamsungWifiClient(
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                         if (!isCurrentAttempt(generation, attemptId)) return
                         if (socket === webSocket) socket = null
+                        publishImeActive(false, "websocket_failure", generation, attemptId)
                         channelConnected = false
                         connectionInFlight = false
                         handshakeTask?.cancel(false)
@@ -480,6 +499,7 @@ class SamsungWifiClient(
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         if (!isCurrentAttempt(generation, attemptId)) return
                         if (socket === webSocket) socket = null
+                        publishImeActive(false, "websocket_closed", generation, attemptId)
                         channelConnected = false
                         connectionInFlight = false
                         handshakeTask?.cancel(false)
@@ -713,6 +733,7 @@ class SamsungWifiClient(
         val generation = sessionId.get()
         val hadSocket = socket != null || connectionInFlight
         val wasAwaitingApproval = awaitingApproval
+        publishImeActive(false, "wifi_network_lost", generation)
         channelConnected = false
         connectionInFlight = false
         awaitingApproval = false
@@ -776,6 +797,7 @@ class SamsungWifiClient(
 
     fun disconnect(resetState: Boolean = true) {
         val generation = sessionId.incrementAndGet()
+        publishImeActive(false, "manual_disconnect", generation)
         cancelPendingTasks()
         val hadSocket = socket != null
         log("manual_disconnect", "INFO", "Uygulama bağlantıyı kapattı.",
@@ -797,6 +819,7 @@ class SamsungWifiClient(
     fun close() {
         closed = true
         val generation = sessionId.incrementAndGet()
+        publishImeActive(false, "client_destroyed", generation)
         cancelPendingTasks()
         log(
             "client_destroyed",
@@ -864,7 +887,15 @@ class SamsungWifiClient(
                     val name = device.optString("name", "Samsung TV")
                     val model = device.optString("modelName", "")
                     val mac = device.optString("wifiMac", "")
-                    "${name} · ${model}" + if (mac.isNotBlank()) " · MAC $mac" else ""
+                    val ime = parseImeSupported(json, device)
+                    imeSupported = ime
+                    onImeSupported(ime)
+                    val imeLabel = when (ime) {
+                        true -> "Metin girişi destekleniyor"
+                        false -> "Metin girişi TV tarafından desteklenmiyor"
+                        null -> "Metin girişi desteği doğrulanamadı"
+                    }
+                    "${name} · ${model} · $imeLabel" + if (mac.isNotBlank()) " · MAC $mac" else ""
                 }
             }
         } catch (error: Exception) {
@@ -877,6 +908,108 @@ class SamsungWifiClient(
                     .put("network", networkDetails()))
             null
         }
+    }
+
+    private fun parseImeSupported(root: JSONObject, device: JSONObject): Boolean? {
+        fun readFlag(value: Any?): Boolean? = when (value?.toString()?.trim()?.lowercase()) {
+            "true", "1", "yes" -> true
+            "false", "0", "no" -> false
+            else -> null
+        }
+
+        readFlag(device.opt("ImeSyncedSupport"))?.let { return it }
+        readFlag(root.opt("ImeSyncedSupport"))?.let { return it }
+
+        val support = root.opt("isSupport")
+        val supportObject = when (support) {
+            is JSONObject -> support
+            is String -> runCatching { JSONObject(support) }.getOrNull()
+            else -> null
+        }
+        return readFlag(supportObject?.opt("ImeSyncedSupport"))
+    }
+
+    private fun publishImeActive(
+        active: Boolean,
+        tvEvent: String,
+        generation: Long = sessionId.get(),
+        attemptId: Long? = null
+    ) {
+        if (imeActive == active) return
+        imeActive = active
+        if (active && imeSupported != true) {
+            imeSupported = true
+            onImeSupported(true)
+        }
+        onKeyboardState(active)
+        log(
+            if (active) "tv_ime_started" else "tv_ime_ended",
+            "INFO",
+            if (active) "TV metin giriş ekranı algılandı; klavye modu açıldı."
+            else "TV metin giriş ekranı kapandı; klavye modu kapatıldı.",
+            host = host,
+            session = generation,
+            tokenPresent = !token.isNullOrBlank(),
+            details = JSONObject()
+                .put("tvEvent", tvEvent)
+                .put("attemptId", attemptId ?: JSONObject.NULL)
+                .put("imeSupported", imeSupported ?: JSONObject.NULL)
+        )
+    }
+
+    private fun inputPayload(text: String): String {
+        val encoded = Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8))
+        val params = JSONObject()
+            .put("Cmd", encoded)
+            .put("DataOfCmd", "base64")
+            .put("TypeOfRemote", "SendInputString")
+        return JSONObject().put("method", "ms.remote.control").put("params", params).toString()
+    }
+
+    fun sendText(text: String): Boolean {
+        val ws = socket
+        if (ws == null || !channelConnected || imeSupported == false) {
+            log(
+                "ime_text_send_blocked",
+                "WARN",
+                "TV'ye metin gönderilemedi; WebSocket bağlı değil veya TV metin senkronizasyonunu desteklemiyor.",
+                tokenPresent = !token.isNullOrBlank(),
+                details = JSONObject()
+                    .put("socketPresent", ws != null)
+                    .put("channelConnected", channelConnected)
+                    .put("imeSupported", imeSupported ?: JSONObject.NULL)
+                    .put("imeActive", imeActive)
+                    .put("characterCount", text.length)
+            )
+            return false
+        }
+
+        val sent = runCatching { ws.send(inputPayload(text)) }.getOrDefault(false)
+        log(
+            if (sent) "ime_text_send_queued" else "ime_text_send_failed",
+            if (sent) "INFO" else "WARN",
+            if (sent) "Metin WebSocket üzerinden TV'ye gönderim kuyruğuna alındı."
+            else "Metin gönderimi WebSocket tarafından kabul edilmedi.",
+            tokenPresent = !token.isNullOrBlank(),
+            details = JSONObject()
+                .put("characterCount", text.length)
+                .put("utf8ByteCount", text.toByteArray(Charsets.UTF_8).size)
+                .put("imeActive", imeActive)
+                .put("imeSupported", imeSupported ?: JSONObject.NULL)
+        )
+        return sent
+    }
+
+    fun finishTextInput(): Boolean {
+        val ws = socket
+        if (ws == null || !channelConnected) return false
+        val payload = JSONObject()
+            .put("method", "ms.remote.control")
+            .put("params", JSONObject().put("TypeOfRemote", "SendInputEnd"))
+            .toString()
+        val sent = runCatching { ws.send(payload) }.getOrDefault(false)
+        if (sent) log("ime_input_finished", "INFO", "TV metin giriş oturumu sonlandırma komutu gönderildi.")
+        return sent
     }
 
     private fun jsonKeys(value: JSONObject?): JSONArray {
