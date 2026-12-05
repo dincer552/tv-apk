@@ -194,6 +194,8 @@ class MainActivity : ComponentActivity() {
     private val wifiTokenRejected = mutableStateOf(false)
     private val bluetoothState = mutableStateOf(BluetoothHidState())
     private val tvInfo = mutableStateOf("")
+    private val wifiKeyboardActive = mutableStateOf(false)
+    private val wifiImeSupported = mutableStateOf<Boolean?>(null)
     private val discoveredIps = mutableStateOf<List<String>>(emptyList())
     private val preferences by lazy { getSharedPreferences("tv_remote_profile_v2", Context.MODE_PRIVATE) }
     private val acPreferences by lazy { getSharedPreferences("altus_ac_profile_v1", Context.MODE_PRIVATE) }
@@ -277,6 +279,8 @@ class MainActivity : ComponentActivity() {
             owner = this,
             onState = { state -> wifiState.value = state },
             onTvInfo = { info -> tvInfo.value = info.orEmpty() },
+            onKeyboardState = { active -> wifiKeyboardActive.value = active },
+            onImeSupported = { supported -> wifiImeSupported.value = supported },
             onDiagnosticsChanged = { wifiDiagnosticsVersion.intValue++ },
             onPairingChanged = { hasToken, rejected ->
                 wifiTokenPresent.value = hasToken
@@ -360,6 +364,10 @@ class MainActivity : ComponentActivity() {
                     onClearWifiDiagnostics = { wifiDiagnostics.clear() },
                     onResetWifiPairing = ::resetWifiPairing,
                     tvInfo = tvInfo,
+                    wifiKeyboardActive = wifiKeyboardActive.value,
+                    wifiImeSupported = wifiImeSupported.value,
+                    onWifiSendText = { text -> wifiClient.sendText(text) },
+                    onWifiFinishText = { wifiClient.finishTextInput() },
                     discoveredIps = discoveredIps,
                     onWifiConnect = { ip ->
                         val cleanHost = ip.trim()
@@ -613,6 +621,10 @@ private fun TvRemoteApp(
     onClearWifiDiagnostics: () -> Unit,
     onResetWifiPairing: () -> Unit,
     tvInfo: androidx.compose.runtime.MutableState<String>,
+    wifiKeyboardActive: Boolean,
+    wifiImeSupported: Boolean?,
+    onWifiSendText: (String) -> Boolean,
+    onWifiFinishText: () -> Boolean,
     discoveredIps: androidx.compose.runtime.MutableState<List<String>>,
     onWifiConnect: (String) -> Unit,
     onWifiDisconnect: () -> Unit,
@@ -711,6 +723,10 @@ private fun TvRemoteApp(
                         onOpenBluetooth = { screen = AppScreen.BLUETOOTH_SETUP; onBluetoothStart() },
                         onOpenSystemTools = { screen = AppScreen.SYSTEM_TOOLS },
                         wifiConnected = wifiState.value is SamsungWifiState.Connected,
+                        wifiKeyboardActive = wifiKeyboardActive,
+                        wifiImeSupported = wifiImeSupported,
+                        onWifiSendText = onWifiSendText,
+                        onWifiFinishText = onWifiFinishText,
                         mode = selectedMode,
                         onModeChange = { mode ->
                             selectedMode = mode
@@ -1248,11 +1264,40 @@ private fun RemoteScreen(
     onOpenBluetooth: () -> Unit,
     onOpenSystemTools: () -> Unit,
     wifiConnected: Boolean,
+    wifiKeyboardActive: Boolean,
+    wifiImeSupported: Boolean?,
+    onWifiSendText: (String) -> Boolean,
+    onWifiFinishText: () -> Boolean,
     onSelectAirConditioner: () -> Unit,
     mode: ConnectionMode,
     onModeChange: (ConnectionMode) -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    var keyboardModeOpen by remember { mutableStateOf(false) }
+    var keyboardOpenedByTv by remember { mutableStateOf(false) }
+    var wifiText by remember { mutableStateOf("") }
+    var keyboardStatus by remember { mutableStateOf("") }
+
+    LaunchedEffect(wifiKeyboardActive) {
+        if (wifiKeyboardActive) {
+            keyboardModeOpen = true
+            keyboardOpenedByTv = true
+        } else if (keyboardOpenedByTv) {
+            keyboardModeOpen = false
+            keyboardOpenedByTv = false
+            wifiText = ""
+            keyboardStatus = ""
+        }
+    }
+    LaunchedEffect(wifiConnected) {
+        if (!wifiConnected) {
+            keyboardModeOpen = false
+            keyboardOpenedByTv = false
+            wifiText = ""
+            keyboardStatus = ""
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -1294,8 +1339,110 @@ private fun RemoteScreen(
         DeviceModeSelector(selected = DeviceMode.TV, onSelectAirConditioner = onSelectAirConditioner)
         Spacer(Modifier.height(6.dp))
         ModeSlider(mode = mode, onModeChange = onModeChange)
-        Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        if (mode == ConnectionMode.WIFI) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        keyboardModeOpen = !keyboardModeOpen
+                        keyboardOpenedByTv = false
+                        if (!keyboardModeOpen) {
+                            wifiText = ""
+                            keyboardStatus = ""
+                        }
+                    },
+                    enabled = wifiConnected
+                ) {
+                    Text(if (keyboardModeOpen) "⌨ KLAVYEYİ KAPAT" else "⌨ KLAVYE")
+                }
+                if (wifiKeyboardActive) {
+                    Spacer(Modifier.width(8.dp))
+                    Text("TV klavyesi algılandı", fontSize = 10.sp, color = RemoteGreen)
+                }
+            }
+        }
+
+        if (mode == ConnectionMode.WIFI && keyboardModeOpen) {
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        if (wifiKeyboardActive) "TV klavyesi açık" else "Wi-Fi klavye modu",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp,
+                        color = RemoteInk
+                    )
+                    Text(
+                        when (wifiImeSupported) {
+                            true -> "Metin girişi desteği doğrulandı. TV'de bir arama veya metin alanını seç; buradan yazıp gönderebilirsin."
+                            false -> "TV cihaz bilgisi metin senkronizasyonunu desteklemediğini bildiriyor."
+                            null -> "TV klavye desteği henüz doğrulanmadı. TV'de metin alanını açıp deneme yapabilirsin."
+                        },
+                        fontSize = 11.sp,
+                        color = Color.Gray
+                    )
+                    OutlinedTextField(
+                        value = wifiText,
+                        onValueChange = { wifiText = it; keyboardStatus = "" },
+                        label = { Text("TV'ye yazılacak metin") },
+                        placeholder = { Text("Arama, adres veya metin gir…") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        maxLines = 4
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                keyboardStatus = if (onWifiSendText(wifiText)) {
+                                    wifiText = ""
+                                    "Metin TV'ye gönderildi."
+                                } else {
+                                    "Gönderilemedi. Wi-Fi bağlantısını ve TV'deki metin alanını kontrol et."
+                                }
+                            },
+                            enabled = wifiConnected && wifiText.isNotBlank() && wifiImeSupported != false,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("TV'YE GÖNDER") }
+                        OutlinedButton(
+                            onClick = {
+                                onWifiFinishText()
+                                wifiText = ""
+                                keyboardStatus = "Metin girişi tamamlandı."
+                            },
+                            enabled = wifiConnected
+                        ) { Text("TAMAM") }
+                    }
+                    if (keyboardStatus.isNotBlank()) {
+                        Text(keyboardStatus, fontSize = 11.sp, color = RemoteGreen)
+                    }
+                    TextButton(
+                        onClick = {
+                            keyboardModeOpen = false
+                            keyboardOpenedByTv = false
+                            wifiText = ""
+                        },
+                        modifier = Modifier.align(Alignment.End)
+                    ) { Text("Kumandaya dön") }
+                }
+            }
+        } else {
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             RemoteRoundButton("⏻", accent = RemoteGreen, configured = "Power" in savedKeys, onClick = { onPress("Power") })
             RemoteRoundButton("⇥", configured = "Source" in savedKeys, onClick = { onPress("Source") })
             RemoteRoundButton("☰", configured = "Menu" in savedKeys, onClick = { onPress("Menu") })
@@ -1329,6 +1476,7 @@ private fun RemoteScreen(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             RemoteRoundButton("•••", buttonSize = 56.dp, configured = "More" in savedKeys, onClick = { onPress("More") })
             RemoteRoundButton("◁×", buttonSize = 56.dp, configured = "Mute" in savedKeys, onClick = { onPress("Mute") })
+        }
         }
     }
 }
