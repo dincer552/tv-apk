@@ -1415,7 +1415,7 @@ private fun RemoteScreen(
                                     "Gönderilemedi. Wi-Fi bağlantısını ve TV'deki metin alanını kontrol et."
                                 }
                             },
-                            enabled = wifiConnected && wifiText.isNotBlank() && wifiImeSupported != false,
+                            enabled = wifiConnected && wifiText.isNotBlank(),
                             modifier = Modifier.weight(1f)
                         ) { Text("TV'YE GÖNDER") }
                         OutlinedButton(
