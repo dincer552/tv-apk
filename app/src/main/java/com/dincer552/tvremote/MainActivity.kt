@@ -33,6 +33,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -1277,6 +1279,13 @@ private fun RemoteScreen(
     var keyboardOpenedByTv by remember { mutableStateOf(false) }
     var wifiText by remember { mutableStateOf("") }
     var keyboardStatus by remember { mutableStateOf("") }
+    val keyboardFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(keyboardModeOpen) {
+        if (keyboardModeOpen) {
+            runCatching { keyboardFocusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(wifiKeyboardActive) {
         if (wifiKeyboardActive) {
@@ -1397,7 +1406,7 @@ private fun RemoteScreen(
                         onValueChange = { wifiText = it; keyboardStatus = "" },
                         label = { Text("TV'ye yazılacak metin") },
                         placeholder = { Text("Arama, adres veya metin gir…") },
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(keyboardFocusRequester),
                         minLines = 2,
                         maxLines = 4
                     )
