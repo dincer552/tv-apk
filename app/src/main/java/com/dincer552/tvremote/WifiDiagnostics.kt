@@ -408,7 +408,6 @@ class WifiDiagnostics(
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) result.put("CELLULAR")
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) result.put("ETHERNET")
         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) result.put("VPN")
-        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) result.put("BLUETOOTH")
         return result
     }
 
