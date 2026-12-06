@@ -212,9 +212,9 @@ class MainActivity : ComponentActivity() {
                 contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(json) }
                     ?: error("JSON dosyası yazılamadı.")
             }.onSuccess {
-                wifiDiagnostics.record("json_export_completed", "INFO", "Wi-Fi tanılama JSON dosyası dışa aktarıldı.")
+                diagnostics.record("json_export_completed", "INFO", "Wi-Fi tanılama JSON dosyası dışa aktarıldı.")
             }.onFailure { error ->
-                wifiDiagnostics.record(
+                diagnostics.record(
                     "json_export_failed", "ERROR", "Wi-Fi tanılama JSON dosyası dışa aktarılamadı.",
                     details = WifiDiagnostics.exceptionDetails(error)
                 )
@@ -225,8 +225,8 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (::wifiDiagnostics.isInitialized) {
-            wifiDiagnostics.record(
+        if (true) {
+            diagnostics.record(
                 "notification_permission_result",
                 if (granted) "INFO" else "WARN",
                 if (granted) "Arka plan bağlantı bildirimi için izin verildi."
@@ -261,7 +261,7 @@ class MainActivity : ComponentActivity() {
         ) {
             runCatching { TvRemoteKeepAliveService.start(this) }
                 .onFailure {
-                    wifiDiagnostics.record(
+                    diagnostics.record(
                         "keepalive_service_start_failed", "ERROR",
                         "Arka plan bağlantı servisi başlatılamadı.",
                         details = WifiDiagnostics.exceptionDetails(it)
@@ -273,7 +273,7 @@ class MainActivity : ComponentActivity() {
         ) {
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
-        wifiDiagnostics.record("activity_created", "INFO", "MainActivity oluşturuldu; Samsung bağlantısı Application yaşam döngüsünden bağımsız tutuluyor.",
+        diagnostics.record("activity_created", "INFO", "MainActivity oluşturuldu; Samsung bağlantısı Application yaşam döngüsünden bağımsız tutuluyor.",
             details = JSONObject().put("savedInstanceStatePresent", savedInstanceState != null)
                 .put("isTaskRoot", isTaskRoot).put("taskId", taskId))
         val initialCommands = loadCommands()
@@ -312,14 +312,14 @@ class MainActivity : ComponentActivity() {
                     onWifiConnect = { ip ->
                         val cleanHost = ip.trim()
                         wifiPreferences.edit().putString("host", cleanHost).commit()
-                        wifiDiagnostics.record(
+                        diagnostics.record(
                             "tv_host_saved", "INFO", "TV IP adresi kaydedildi.",
                             host = cleanHost,
                             tokenPresent = !wifiPreferences.getString("token", null).isNullOrBlank()
                         )
                         runCatching { TvRemoteKeepAliveService.start(this@MainActivity) }
                             .onFailure {
-                                wifiDiagnostics.record(
+                                diagnostics.record(
                                     "keepalive_service_start_failed", "ERROR",
                                     "TV bağlantı servisi başlatılamadı.",
                                     host = cleanHost,
@@ -348,27 +348,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record("activity_on_start", "DEBUG", "Activity görünür olmaya başladı.")
+        if (::wifiDiagnostics.isInitialized) diagnostics.record("activity_on_start", "DEBUG", "Activity görünür olmaya başladı.")
     }
 
     override fun onResume() {
         super.onResume()
-        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record("activity_on_resume", "DEBUG", "Activity ön plana geldi.")
+        if (::wifiDiagnostics.isInitialized) diagnostics.record("activity_on_resume", "DEBUG", "Activity ön plana geldi.")
     }
 
     override fun onPause() {
-        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record("activity_on_pause", "DEBUG", "Activity pause durumuna geçti.")
+        if (::wifiDiagnostics.isInitialized) diagnostics.record("activity_on_pause", "DEBUG", "Activity pause durumuna geçti.")
         super.onPause()
     }
 
     override fun onStop() {
-        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record("activity_on_stop", "INFO", "Activity görünür olmaktan çıktı.")
+        if (::wifiDiagnostics.isInitialized) diagnostics.record("activity_on_stop", "INFO", "Activity görünür olmaktan çıktı.")
         super.onStop()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record(
+        if (::wifiDiagnostics.isInitialized) diagnostics.record(
             "activity_window_focus", "DEBUG",
             if (hasFocus) "Uygulama penceresi odağı aldı." else "Uygulama penceresi odağını kaybetti.",
             details = JSONObject().put("hasFocus", hasFocus))
@@ -376,7 +376,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record("android_trim_memory", "WARN",
+        if (::wifiDiagnostics.isInitialized) diagnostics.record("android_trim_memory", "WARN",
             "Android uygulamadan bellek azaltımı istedi.",
             details = JSONObject().put("trimLevel", level))
     }
@@ -391,13 +391,13 @@ class MainActivity : ComponentActivity() {
             !wifiPreferences.getString("token", null).isNullOrBlank(),
             wifiPreferences.getBoolean("token_rejected", false)
         )
-        wifiDiagnostics.record("vm_log_upload_started", "INFO", "Kullanıcı TV kumanda loglarını merkezi VM'ye göndermeyi başlattı.")
+        diagnostics.record("vm_log_upload_started", "INFO", "Kullanıcı TV kumanda loglarını merkezi VM'ye göndermeyi başlattı.")
         VmLogSender.send(this, snapshot) { result ->
             result.onSuccess { count ->
-                wifiDiagnostics.record("vm_log_upload_success", "INFO", "Merkezi VM'ye $count tanılama olayı gönderildi.")
+                diagnostics.record("vm_log_upload_success", "INFO", "Merkezi VM'ye $count tanılama olayı gönderildi.")
                 Toast.makeText(this, "Loglar VM'ye gönderildi ($count olay).", Toast.LENGTH_LONG).show()
             }.onFailure { error ->
-                wifiDiagnostics.record("vm_log_upload_failed", "ERROR", "Merkezi VM'ye log gönderilemedi.",
+                diagnostics.record("vm_log_upload_failed", "ERROR", "Merkezi VM'ye log gönderilemedi.",
                     details = WifiDiagnostics.exceptionDetails(error))
                 Toast.makeText(this, "Log gönderilemedi: ${error.message}", Toast.LENGTH_LONG).show()
             }
@@ -412,7 +412,7 @@ class MainActivity : ComponentActivity() {
         wifiTokenPresent.value = false
         wifiTokenRejected.value = false
         if (::wifiRuntime.isInitialized) wifiRuntime.refreshPairingStatus()
-        wifiDiagnostics.record(
+        diagnostics.record(
             "pairing_reset_by_user",
             "WARN",
             "Kullanıcı eşleşme token'ını açıkça sıfırladı; yeni TV onayı gerekecek.",
@@ -438,7 +438,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (::wifiDiagnostics.isInitialized) wifiDiagnostics.record(
+        if (::wifiDiagnostics.isInitialized) diagnostics.record(
             "activity_on_destroy", "INFO", "MainActivity sonlandırılıyor.",
             details = JSONObject()
                 .put("isFinishing", isFinishing)
@@ -555,15 +555,15 @@ private fun TvRemoteApp(
         if (key == "Power" || key == "OK") {
             val irCommand = commands[key] ?: SamsungIr.candidates(key).firstOrNull()
             Thread {
-                val error = irCommand?.let(::transmit) ?: "IR komutu bulunamadı."
-                if (error != null && ::wifiDiagnostics.isInitialized) {
-                    wifiDiagnostics.record(
+                val error = irCommand?.let(onTransmit) ?: "IR komutu bulunamadı."
+                if (error != null) {
+                    diagnostics.record(
                         "dual_dispatch_ir_failed", "WARN",
                         "IR komutu gönderilemedi; Wi-Fi kanalı bağımsız devam etti.",
                         details = JSONObject().put("key", key).put("reason", error.take(160))
                     )
-                } else if (::wifiDiagnostics.isInitialized) {
-                    wifiDiagnostics.record("dual_dispatch_ir_sent", "INFO", "IR komutu gönderildi.",
+                } else {
+                    diagnostics.record("dual_dispatch_ir_sent", "INFO", "IR komutu gönderildi.",
                         details = JSONObject().put("key", key))
                 }
             }.start()
@@ -579,10 +579,8 @@ private fun TvRemoteApp(
             else -> "$title · Wi-Fi bağlantısı yeniden deneniyor."
         }
         if (key == "Power" || key == "OK") {
-            if (::wifiDiagnostics.isInitialized) {
-                wifiDiagnostics.record("dual_dispatch_wifi_started", if (wifiAccepted) "INFO" else "WARN",
-                    "Wi-Fi komutu IR kanalından bağımsız gönderildi.", details = JSONObject().put("key", key))
-            }
+            diagnostics.record("dual_dispatch_wifi_started", if (wifiAccepted) "INFO" else "WARN",
+                "Wi-Fi komutu IR kanalından bağımsız gönderildi.", details = JSONObject().put("key", key))
         }
     }
 
