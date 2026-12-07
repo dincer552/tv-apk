@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONObject
+import kotlinx.coroutines.delay
 
 private val RemoteBg = Color(0xFFEEEEEE)
 private val RemoteInk = Color(0xFF252525)
@@ -1069,6 +1070,7 @@ private fun RemoteScreen(
     var keyboardModeOpen by remember { mutableStateOf(false) }
     var keyboardOpenedByTv by remember { mutableStateOf(false) }
     var wifiText by remember { mutableStateOf("") }
+    var lastStreamedText by remember { mutableStateOf<String?>(null) }
     var keyboardStatus by remember { mutableStateOf("") }
     val keyboardFocusRequester = remember { FocusRequester() }
 
@@ -1086,6 +1088,7 @@ private fun RemoteScreen(
             keyboardModeOpen = false
             keyboardOpenedByTv = false
             wifiText = ""
+            lastStreamedText = null
             keyboardStatus = ""
         }
     }
@@ -1094,8 +1097,37 @@ private fun RemoteScreen(
             keyboardModeOpen = false
             keyboardOpenedByTv = false
             wifiText = ""
+            lastStreamedText = null
             keyboardStatus = ""
         }
+    }
+
+    // Mirror the complete field value to the TV while the user types. A short
+    // debounce keeps WebSocket traffic bounded without waiting for a Send tap.
+    LaunchedEffect(wifiText, keyboardModeOpen, wifiConnected) {
+        if (!keyboardModeOpen || !wifiConnected) return@LaunchedEffect
+        if (wifiText.isEmpty() && lastStreamedText == null) return@LaunchedEffect
+        delay(160)
+        if (wifiText != lastStreamedText) {
+            if (onWifiSendText(wifiText)) {
+                lastStreamedText = wifiText
+                keyboardStatus = "Metin TV girişine aktarım kuyruğuna alındı."
+            } else {
+                keyboardStatus = "Gönderilemedi. Wi-Fi bağlantısını ve TV'de açık metin alanını kontrol et."
+            }
+        }
+    }
+
+    fun finishCurrentTextInput(): Boolean {
+        val needsFinalSnapshot = (wifiText.isNotEmpty() || lastStreamedText != null) &&
+            wifiText != lastStreamedText
+        if (needsFinalSnapshot) {
+            if (!onWifiSendText(wifiText)) return false
+            lastStreamedText = wifiText
+        }
+        val finished = onWifiFinishText()
+        if (finished) lastStreamedText = null
+        return finished
     }
 
     Column(
@@ -1144,10 +1176,9 @@ private fun RemoteScreen(
                     onClick = {
                         keyboardModeOpen = !keyboardModeOpen
                         keyboardOpenedByTv = false
-                        if (!keyboardModeOpen) {
-                            wifiText = ""
-                            keyboardStatus = ""
-                        }
+                        wifiText = ""
+                        lastStreamedText = null
+                        keyboardStatus = ""
                     },
                     enabled = wifiConnected
                 ) {
@@ -1178,16 +1209,16 @@ private fun RemoteScreen(
                     )
                     Text(
                         when (wifiImeSupported) {
-                            true -> "Metin girişi desteği doğrulandı. TV'de bir arama veya metin alanını seç; buradan yazıp gönderebilirsin."
-                            false -> "TV cihaz bilgisi metin senkronizasyonunu desteklemediğini bildiriyor."
-                            null -> "TV klavye desteği henüz doğrulanmadı. TV'de metin alanını açıp deneme yapabilirsin."
+                            true -> "TV'de arama alanını seç. Buraya yazdığın metin otomatik aktarılır; Gönder veya Tamam ile bitir."
+                            false -> "TV cihaz bilgisi IME senkronizasyonunu desteklemediğini bildiriyor; metin aktarımı çalışmayabilir."
+                            null -> "TV'de arama alanını seç. Buraya yazdıkların bağlı Wi-Fi üzerinden otomatik aktarılmayı dener."
                         },
                         fontSize = 11.sp,
                         color = Color.Gray
                     )
                     OutlinedTextField(
                         value = wifiText,
-                        onValueChange = { wifiText = it; keyboardStatus = "" },
+                        onValueChange = { wifiText = it; keyboardStatus = "Metin TV'ye aktarılıyor…" },
                         label = { Text("TV'ye yazılacak metin") },
                         placeholder = { Text("Arama, adres veya metin gir…") },
                         modifier = Modifier.fillMaxWidth().focusRequester(keyboardFocusRequester),
@@ -1201,11 +1232,12 @@ private fun RemoteScreen(
                     ) {
                         Button(
                             onClick = {
-                                keyboardStatus = if (onWifiSendText(wifiText)) {
+                                if (finishCurrentTextInput()) {
                                     wifiText = ""
-                                    "Metin TV'ye gönderildi."
+                                    lastStreamedText = null
+                                    keyboardStatus = "Metin gönderimi bitirildi (WebSocket kuyruğa aldı)."
                                 } else {
-                                    "Gönderilemedi. Wi-Fi bağlantısını ve TV'deki metin alanını kontrol et."
+                                    keyboardStatus = "Gönderilemedi. Wi-Fi bağlantısını ve TV'deki metin alanını kontrol et."
                                 }
                             },
                             enabled = wifiConnected && wifiText.isNotBlank(),
@@ -1213,9 +1245,13 @@ private fun RemoteScreen(
                         ) { Text("TV'YE GÖNDER") }
                         OutlinedButton(
                             onClick = {
-                                onWifiFinishText()
-                                wifiText = ""
-                                keyboardStatus = "Metin girişi tamamlandı."
+                                if (finishCurrentTextInput()) {
+                                    wifiText = ""
+                                    lastStreamedText = null
+                                    keyboardStatus = "Metin girişi bitirildi."
+                                } else {
+                                    keyboardStatus = "Tamamlanamadı. Wi-Fi bağlantısını kontrol et."
+                                }
                             },
                             enabled = wifiConnected
                         ) { Text("TAMAM") }
@@ -1225,9 +1261,11 @@ private fun RemoteScreen(
                     }
                     TextButton(
                         onClick = {
+                            finishCurrentTextInput()
                             keyboardModeOpen = false
                             keyboardOpenedByTv = false
                             wifiText = ""
+                            lastStreamedText = null
                         },
                         modifier = Modifier.align(Alignment.End)
                     ) { Text("Kumandaya dön") }

@@ -97,7 +97,6 @@ class SamsungWifiClient(
     @Volatile private var pairingTimeoutTask: ScheduledFuture<*>? = null
     @Volatile private var imeSupported: Boolean? = null
     @Volatile private var imeActive = false
-    @Volatile private var imeTextPrimed = false
     private data class PendingKey(val code: String, val queuedAtMs: Long)
     private val pendingKeyLock = Any()
     private val pendingKeys = ArrayDeque<PendingKey>()
@@ -147,7 +146,6 @@ class SamsungWifiClient(
         connectedAtMs = 0L
         socketOpenedAtMs = 0L
         imeSupported = null
-        imeTextPrimed = false
         onImeSupported(null)
         publishImeActive(false, "connection_reset", generation)
 
@@ -939,7 +937,6 @@ class SamsungWifiClient(
     ) {
         if (imeActive == active) return
         imeActive = active
-        imeTextPrimed = false
         if (active && imeSupported != true) {
             imeSupported = true
             onImeSupported(true)
@@ -969,6 +966,13 @@ class SamsungWifiClient(
         return JSONObject().put("method", "ms.remote.control").put("params", params).toString()
     }
 
+    /**
+     * Samsung text input is sent as a complete UTF-8/Base64 snapshot each time.
+     * Do not emit custom.remote.textReceived here: reference integrations have
+     * observed that this compatibility broadcast can stop subsequent snapshots
+     * from updating the focused field on some Tizen firmware. The TV-specific
+     * SendInputString command is sufficient for the snapshot flow used here.
+     */
     fun sendText(text: String): Boolean {
         val ws = socket
         if (ws == null || !channelConnected) {
@@ -987,30 +991,14 @@ class SamsungWifiClient(
             return false
         }
 
-        if (!imeTextPrimed) {
-            val textReceived = JSONObject()
-                .put("method", "ms.channel.emit")
-                .put(
-                    "params",
-                    JSONObject()
-                        .put("event", "custom.remote.textReceived")
-                        .put("to", "broadcast")
-                )
-                .toString()
-            val announced = runCatching { ws.send(textReceived) }.getOrDefault(false)
-            if (!announced) {
-                log("ime_text_announce_failed", "WARN", "İlk metin öncesi Samsung textReceived yayını gönderilemedi.")
-                return false
-            }
-            imeTextPrimed = true
-        }
-
+        // Send the current full value, not just the last typed character. This
+        // also lets an empty snapshot clear a field after the user deletes all text.
         val sent = runCatching { ws.send(inputPayload(text)) }.getOrDefault(false)
         log(
-            if (sent) "ime_text_send_queued" else "ime_text_send_failed",
+            if (sent) "ime_text_snapshot_queued" else "ime_text_snapshot_failed",
             if (sent) "INFO" else "WARN",
-            if (sent) "Metin WebSocket üzerinden TV'ye gönderim kuyruğuna alındı."
-            else "Metin gönderimi WebSocket tarafından kabul edilmedi.",
+            if (sent) "Tam metin anlık görüntüsü WebSocket gönderim kuyruğuna alındı."
+            else "Tam metin anlık görüntüsü WebSocket tarafından kabul edilmedi.",
             tokenPresent = !token.isNullOrBlank(),
             details = JSONObject()
                 .put("characterCount", text.length)
@@ -1023,16 +1011,21 @@ class SamsungWifiClient(
 
     fun finishTextInput(): Boolean {
         val ws = socket
-        if (ws == null || !channelConnected) return false
+        if (ws == null || !channelConnected) {
+            log("ime_input_finish_blocked", "WARN", "Metin girişi bitirilemedi; Samsung kanalı bağlı değil.")
+            return false
+        }
         val payload = JSONObject()
             .put("method", "ms.remote.control")
             .put("params", JSONObject().put("TypeOfRemote", "SendInputEnd"))
             .toString()
         val sent = runCatching { ws.send(payload) }.getOrDefault(false)
-        if (sent) {
-            imeTextPrimed = false
-            log("ime_input_finished", "INFO", "TV metin giriş oturumu sonlandırma komutu gönderildi.")
-        }
+        log(
+            if (sent) "ime_input_finished_queued" else "ime_input_finish_failed",
+            if (sent) "INFO" else "WARN",
+            if (sent) "SendInputEnd WebSocket gönderim kuyruğuna alındı."
+            else "SendInputEnd WebSocket tarafından kabul edilmedi."
+        )
         return sent
     }
 
