@@ -93,7 +93,7 @@ Güncelleme tarihi: **12 Aralık 2026**. Durumlar mevcut VM, SQLite, Qoder headl
 | 1. Başlangıç denetimi ve güvenli yedek | **BİTTİ** | VM, servisler, Qoder 1.1.111, workflow ve signer denetlendi; DB/config/profil yedeği alındı. |
 | 2. Qoder çalışma izolasyonu | **BİTTİ** | Ayrı UID/profil, socket broker, systemd sandbox, erişim engeli testleri ve headless model isteği geçti. |
 | 3. Worker olayları ve güvenli/makine-okunur loglar | **BİTTİ** | Stream-json ayrıştırması, redaksiyon, dosya/test/commit olayları, canlı sentetik görev ve iptal akışı doğrulandı; 16/16 test geçti. |
-| 4. GitHub yayınlama ve güvenli PR/CI akışı | **DEVAM EDİYOR** | Depo kapsamlı kısa ömürlü token ile smoke PR açıldı. CI sonuçları, insan onaylı merge ve mevcut OIDC imzalı release doğrulaması henüz tamamlanmadı. |
+| 4. GitHub yayınlama ve güvenli PR/CI akışı | **DEVAM EDİYOR** | Repo kapsamlı token ile PR açıldı; PR build/test CI başarılı. İnsan onaylı merge ve main dalındaki OIDC imzalı release doğrulaması bekliyor. |
 | 5. Android arayüzü ve uçtan uca telefon testi | **BEKLEMEDE** | Mevcut ekran/API korunuyor; bu aşamanın yeni E2E telefon testi henüz yapılmadı. |
 
 ### Aşama 1 — Başlangıç denetimi ve güvenli yedek: BİTTİ
@@ -136,6 +136,7 @@ Güncelleme tarihi: **12 Aralık 2026**. Durumlar mevcut VM, SQLite, Qoder headl
 - Canlı worker üzerinden sentetik görev; dosya oluşturma, 5 araç olayı, stream özeti, final raporu, diff kontrolü ve yerel commit ile tamamlandı. Görev `needs_user` durumunda kaldı; otomatik merge/release yapılmadı.
 - Test takımı **16/16 geçti**: 10 API testi ve 6 worker stream/redaksiyon/iptal/yeniden başlatma testi.
 - Test PR'ı: [PR #4 — PHASE3 stream-json smoke validation](https://github.com/dincer552/tv-apk/pull/4). Yalnızca `PHASE3_STREAM_JSON_SMOKE.md` adlı tek satırlık, üretim kodu olmayan dosya içerir. PR açık bırakılmıştır; merge edilmemiştir.
+- PR #4 Actions: [run 49006765897](https://github.com/dincer552/tv-apk/actions/runs/49006765897). `Build and validate TV Remote` başarılı; `Sign and publish TV Remote` PR dalında çalışmaması beklendiği için `skipped`. APK imzalama/release bu PR'da yapılmadı.
 - Test sonrası API, worker, Qoder broker ve merkezi APK imzalayıcısı aktif; API health/readiness ve signer OIDC kontrolleri başarılıdır.
 
 ### Doğrulama ve güvenli yayın şartları
@@ -145,6 +146,6 @@ Güncelleme tarihi: **12 Aralık 2026**. Durumlar mevcut VM, SQLite, Qoder headl
 - Mevcut OIDC signer üzerinden imzalı APK; paket adı, sürüm, imza ve SHA-256 doğrulaması.
 - Android'den görev oluşturma, listeleme, detay ve olayları okuma uçtan uca testi.
 
-**Kalan yayın aşaması:** PR #4 smoke doğrulaması için açık bırakıldı. PR CI kontrolleri, insan onaylı merge ve mevcut OIDC signer üzerinden imzalı release doğrulanmadan hiçbir görev `resolved` kabul edilmez. Kurulumun tüm erişim kapsamı ayrıca daraltılmalı; worker token'ı her çağrıda hedef depoya ve gereken minimum izinlere kısıtlanmalıdır.
+**Kalan yayın aşaması:** PR #4 smoke doğrulaması için açık bırakıldı. Build/test CI başarılıdır; signer job'ının PR'da atlanması beklenen davranıştır. İnsan onaylı merge ve main dalında mevcut OIDC signer üzerinden imzalı APK'nın paket/sürüm/imza/SHA-256 doğrulaması tamamlanmadan hiçbir görev `resolved` kabul edilmez. Kurulum kapsamı ayrıca denetlenmeli; worker token'ı her çağrıda hedef depoya ve gereken minimum izinlere kısıtlanmalıdır.
 
 **Güvenlik ilkesi:** Çalışan servisi koru, önce yedekle, en az yetkiyi uygula, her aşamayı test et ve yalnızca kanıtlanan sonucu başarılı olarak raporla.
