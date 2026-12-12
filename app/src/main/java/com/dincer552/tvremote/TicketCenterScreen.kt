@@ -424,10 +424,12 @@ fun TicketCenterScreen(
                     ticket.status == TicketStatus.UNANSWERED -> {
                     Row(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
-                            value = replyNote, onValueChange = { replyNote = it },
-                            singleLine = true, modifier = Modifier.weight(1f),
-                            placeholder = { Text("Yeni mesaj...") }
-                        }
+                            value = replyNote,
+                            onValueChange = { replyNote = it },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Yeni mesaj") },
+                            singleLine = true
+                        )
                         Button(onClick = { doReply() }, enabled = !replying) {
                             if (replying) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                             else Text(if (ticket.status == TicketStatus.NEEDS_USER) "YANITI GÖNDER" else "TEKRAR BAŞLAT")
