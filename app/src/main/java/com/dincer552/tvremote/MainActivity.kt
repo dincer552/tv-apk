@@ -1704,10 +1704,14 @@ private fun SystemToolsScreen(
     val eventCount = remember(refreshVersion) { diagnostics.eventCount() }
     val recent = remember(refreshVersion) { diagnostics.recentEvents(60) }
     val network = remember(refreshVersion) { diagnostics.currentNetworkDetails() }
+    val ticketEvents = remember(refreshVersion) {
+        diagnostics.recentEvents(1200).filter { it.optString("event").startsWith("ticket_") }.take(60)
+    }
+    val ticketFailures = ticketEvents.count { it.optString("level") == "ERROR" }
     var confirmClear by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        ScreenHeader("Sistem Araçları", onBack)
+        ScreenHeader("Sistem Ayarları ve Tanılama", onBack)
         Text("Samsung TV Wi-Fi bağlantı tanılama", fontSize = 12.sp, color = Color.DarkGray)
         Spacer(Modifier.height(10.dp))
         Surface(color = Color.White, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1777,6 +1781,37 @@ private fun SystemToolsScreen(
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (recent.isEmpty()) Text("Henüz bağlantı olayı kaydedilmedi.", fontSize = 11.sp, color = Color.Gray)
+            Text("Tiket gönderim günlüğü", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+            Text(
+                ticketEvents.size.toString() + " son kayıt · " + ticketFailures + " hata. İstek başlangıcı, HTTP yanıtı, süre, veri boyutu ve hata türü saklanır; not metni ve gizli anahtarlar kaydedilmez.",
+                fontSize = 10.sp, color = Color.Gray
+            )
+            if (ticketEvents.isEmpty()) {
+                Text("Henüz tiket gönderim denemesi kaydedilmedi.", fontSize = 11.sp, color = Color.Gray)
+            } else {
+                ticketEvents.take(30).forEach { item ->
+                    Surface(color = Color.White, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(item.optString("event"), fontSize = 10.sp, fontWeight = FontWeight.SemiBold,
+                                    color = when (item.optString("level")) {
+                                        "ERROR" -> Color(0xFFB3261E)
+                                        "WARN" -> Color(0xFF9A6700)
+                                        else -> RemoteInk
+                                    })
+                                Text(item.optString("timestamp").take(19).replace('T', ' '), fontSize = 9.sp, color = Color.Gray)
+                            }
+                            Text(item.optString("message"), fontSize = 10.sp, color = Color.DarkGray)
+                            val details = item.optJSONObject("details")
+                            if (details != null && details.length() > 0) {
+                                Text(details.toString(), fontSize = 8.sp, color = Color.Gray, maxLines = 4)
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Text("Son bağlantı olayları", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             recent.forEach { item ->
                 Surface(color = Color.White, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -1798,7 +1833,7 @@ private fun SystemToolsScreen(
                         val attempt = item.optInt("attempt", 0)
                         val extra = buildList {
                             if (host.isNotBlank()) add(host)
-                            if (attempt > 0) add("deneme $attempt")
+                            if (attempt > 0) add("deneme " + attempt)
                             if (details?.has("attemptId") == true) add("işlem " + details.optLong("attemptId"))
                             if (item.has("savedTokenPresent")) add(if (item.optBoolean("savedTokenPresent")) "token var" else "token yok")
                         }.joinToString(" · ")

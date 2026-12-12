@@ -3,6 +3,7 @@ package com.dincer552.tvremote
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -21,6 +22,7 @@ private data class TicketHttpResponse(val code: Int, val message: String, val bo
 
 class TicketApiClient(
     private val context: Context,
+    private val onTrace: (String, String, String, org.json.JSONObject) -> Unit = { _, _, _, _ -> },
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
         .callTimeout(60, TimeUnit.SECONDS).build(),
@@ -34,6 +36,10 @@ class TicketApiClient(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val closeStarted = AtomicBoolean(false)
+
+    private fun trace(event: String, level: String, message: String, details: org.json.JSONObject = org.json.JSONObject()) {
+        runCatching { onTrace(event, level, message, details) }
+    }
 
     fun appVersion(): String = runCatching {
         @Suppress("DEPRECATION")
@@ -80,6 +86,13 @@ class TicketApiClient(
         val root = org.json.JSONObject().put("note", note).put("app_version", appVersion()).put("device", device)
         if (logSnapshot != null) root.put("log_snapshot", logSnapshot)
         val body = root.toString().toByteArray(Charsets.UTF_8)
+        trace("ticket_payload_prepared", "INFO", "Tiket gönderim paketi hazırlandı.",
+            org.json.JSONObject()
+                .put("noteChars", note.length)
+                .put("logIncluded", logSnapshot != null)
+                .put("logSnapshotBytes", logSnapshot?.toByteArray(Charsets.UTF_8)?.size ?: 0)
+                .put("payloadBytes", body.size)
+                .put("appVersion", appVersion()))
         call("POST", "/v1/tickets", body,
             extraHeaders = mapOf("Idempotency-Key" to UUID.randomUUID().toString()),
             onResponse = { response ->
@@ -180,6 +193,15 @@ class TicketApiClient(
         onFailure: (TicketApiException) -> Unit
     ) {
         executor.execute {
+            val requestId = UUID.randomUUID().toString()
+            val startedAt = SystemClock.elapsedRealtime()
+            trace("ticket_http_started", "INFO", "Tiket API isteği başlatıldı.",
+                org.json.JSONObject()
+                    .put("requestId", requestId)
+                    .put("method", method)
+                    .put("path", pathAndQuery.substringBefore('?'))
+                    .put("requestBytes", body.size)
+                    .put("signed", signed))
             try {
                 val builder = Request.Builder().url("$TICKET_API_BASE_URL$pathAndQuery").header("Accept", "application/json")
                 val requestBody = if (method == "GET" || method == "HEAD") null else body.toRequestBody(jsonMediaType)
@@ -194,12 +216,34 @@ class TicketApiClient(
                 extraHeaders.forEach { (name, value) -> builder.header(name, value) }
 
                 client.newCall(builder.build()).execute().use { response ->
-                    val copy = TicketHttpResponse(response.code, response.message, response.body?.string().orEmpty())
+                    val responseBody = response.body?.string().orEmpty()
+                    val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0)
+                    trace(
+                        if (response.code in 200..299) "ticket_http_response" else "ticket_http_error_response",
+                        if (response.code in 200..299) "INFO" else "ERROR",
+                        "Tiket API yanıt verdi: HTTP " + response.code + ".",
+                        org.json.JSONObject()
+                            .put("requestId", requestId)
+                            .put("method", method)
+                            .put("path", pathAndQuery.substringBefore('?'))
+                            .put("httpCode", response.code)
+                            .put("durationMs", elapsedMs)
+                            .put("responseBytes", responseBody.toByteArray(Charsets.UTF_8).size))
+                    val copy = TicketHttpResponse(response.code, response.message, responseBody)
                     if (copy.code == 401 || copy.code == 403) TicketDeviceKeys.markUnregistered(context)
                     mainHandler.post { onResponse(copy) }
                 }
             } catch (error: Exception) {
                 val apiError = if (error is TicketApiException) error else networkError(error)
+                trace("ticket_http_exception", "ERROR", "Tiket API isteği tamamlanamadı.",
+                    org.json.JSONObject()
+                        .put("requestId", requestId)
+                        .put("method", method)
+                        .put("path", pathAndQuery.substringBefore('?'))
+                        .put("durationMs", (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0))
+                        .put("errorType", error.javaClass.simpleName)
+                        .put("errorMessage", (error.message ?: apiError.message).take(180))
+                        .put("httpCode", apiError.httpCode ?: org.json.JSONObject.NULL))
                 mainHandler.post { onFailure(apiError) }
             }
         }

@@ -52,7 +52,16 @@ fun TicketCenterScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val client = remember { TicketApiClient(context) }
+    val client = remember(context, diagnostics, tvHost, savedTokenPresent) {
+        TicketApiClient(context, onTrace = { event, level, message, details ->
+            diagnostics.record(
+                event, level, message,
+                host = tvHost.takeIf { it.isNotBlank() },
+                tokenPresent = savedTokenPresent,
+                details = details
+            )
+        })
+    }
     DisposableEffect(client) { onDispose { client.close() } }
 
     val prefs = context.getSharedPreferences(TICKET_CACHE_PREFS, Context.MODE_PRIVATE)
@@ -73,6 +82,8 @@ fun TicketCenterScreen(
 
     var description by remember { mutableStateOf("") }
     var includeLogs by remember { mutableStateOf(true) }
+    var creatingTicket by remember { mutableStateOf(false) }
+    var ticketSubmitMessage by remember { mutableStateOf<String?>(null) }
 
     val shouldEnroll = !TicketDeviceKeys.isRegistered(context)
     var screen by remember { mutableStateOf(if (shouldEnroll) TcScreen.ENROLLMENT else TcScreen.LIST) }
@@ -320,25 +331,84 @@ fun TicketCenterScreen(
                 }
                 Button(
                     onClick = {
-                        val snapshot = if (includeLogs) diagnostics.exportJson(tvHost, savedTokenPresent, savedTokenRejected) else null
-                        client.createTicket(
-                            description.trim(), snapshot,
-                            callback = object : TicketApiClient.Callback<String> {
-                                override fun onSuccess(data: String) {
-                                    description = ""
-                                    screen = TcScreen.LIST
-                                    refreshLists()
-                                }
-                                override fun onFailure(error: TicketApiException) {
-                                    actionError = error.message
-                                }
-                            }
+                        if (creatingTicket) return@Button
+                        val note = description.trim()
+                        creatingTicket = true
+                        actionError = null
+                        ticketSubmitMessage = null
+                        diagnostics.record(
+                            "ticket_create_tapped", "INFO", "Kullanıcı LOG + NOTU GÖNDER düğmesine bastı.",
+                            details = JSONObject()
+                                .put("noteChars", note.length)
+                                .put("includeLogs", includeLogs)
                         )
+                        val snapshot = runCatching {
+                            if (includeLogs) diagnostics.exportJson(tvHost, savedTokenPresent, savedTokenRejected) else null
+                        }.getOrElse { error ->
+                            creatingTicket = false
+                            actionError = "Tanılama kaydı hazırlanamadı: " + (error.message ?: error.javaClass.simpleName)
+                            diagnostics.record(
+                                "ticket_snapshot_failed", "ERROR", "Tiket için tanılama kaydı hazırlanamadı.",
+                                details = WifiDiagnostics.exceptionDetails(error)
+                            )
+                            null
+                        }
+                        if (includeLogs && snapshot == null) {
+                            creatingTicket = false
+                        } else {
+                            diagnostics.record(
+                                "ticket_snapshot_ready", "INFO", "Tiket tanılama kaydı hazırlandı.",
+                                details = JSONObject()
+                                    .put("included", snapshot != null)
+                                    .put("snapshotBytes", snapshot?.toByteArray(Charsets.UTF_8)?.size ?: 0)
+                            )
+                            client.createTicket(
+                                note, snapshot,
+                                callback = object : TicketApiClient.Callback<String> {
+                                    override fun onSuccess(data: String) {
+                                        creatingTicket = false
+                                        description = ""
+                                        ticketSubmitMessage = "Tiket oluşturuldu ve VM kuyruğuna alındı."
+                                        diagnostics.record(
+                                            "ticket_create_accepted", "INFO", "Sunucu tiket kaydını kabul etti ve kuyruğa aldı.",
+                                            details = JSONObject().put("ticketId", data)
+                                        )
+                                        refreshLists()
+                                    }
+                                    override fun onFailure(error: TicketApiException) {
+                                        creatingTicket = false
+                                        actionError = error.message
+                                        ticketSubmitMessage = null
+                                        diagnostics.record(
+                                            "ticket_create_failed", "ERROR", "Tiket oluşturma işlemi başarısız oldu.",
+                                            details = JSONObject()
+                                                .put("httpCode", error.httpCode ?: JSONObject.NULL)
+                                                .put("errorType", error.javaClass.simpleName)
+                                                .put("errorMessage", error.message.take(180))
+                                        )
+                                    }
+                                }
+                            )
+                        }
                     },
-                    enabled = description.isNotBlank(),
+                    enabled = description.isNotBlank() && !creatingTicket,
                     modifier = Modifier.padding(top = 12.dp).fillMaxWidth()
                 ) {
-                    Text("LOG + NOTU GÖNDER")
+                    if (creatingTicket) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text("GÖNDERİLİYOR…")
+                    } else {
+                        Text("LOG + NOTU GÖNDER")
+                    }
+                }
+                if (ticketSubmitMessage != null) {
+                    Text(ticketSubmitMessage!!, fontSize = 11.sp, color = Color(0xFF16824A),
+                        modifier = Modifier.padding(top = 8.dp))
+                }
+                if (actionError != null) {
+                    Text(actionError!!, fontSize = 11.sp, color = TcError,
+                        modifier = Modifier.padding(top = 8.dp))
                 }
             }
         }
