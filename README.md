@@ -23,8 +23,9 @@ Android TV Kumanda
               └─ Azure VM: tv-ticket-agent API
                   ├─ SQLite görev/veri tabanı
                   ├─ Yetkili görev yöneticisi / worker
-                  │   └─ İzole Qoder çalıştırıcısı
-                  │       └─ Yalnızca göreve ait tv-apk checkout'u
+                  │   └─ Socket-activated Qoder broker
+                  │       └─ tv-ticket-qoder (ayrı UID)
+                  │           └─ Yalnızca göreve ait tv-apk checkout'u
                   └─ Güvenilir GitHub yayınlayıcısı
                       └─ Branch → Pull Request → CI
                           └─ İnsan onaylı merge
@@ -37,8 +38,9 @@ Android TV Kumanda
 - **Android uygulaması:** Hata notunu ve tanılama anlık görüntüsünü tek işlemle gönderir. Görev listesi/detayı, olay akışını, geçmişi, yeniden denemeyi ve iptali mevcut REST API üzerinden gösterir.
 - **TicketApiClient:** `https://tickets.dinceryuksek.com` adresine HTTPS istekleri gönderir. Cihaz imzası, nonce ve idempotency mekanizmalarını kullanır.
 - **Ticket API + SQLite:** Cihaz kaydı, görevler, durumlar, denemeler ve olay kayıtları için tek doğruluk kaynağıdır. Qoder sürecine DB veya API kimlik bilgileri açılmaz.
-- **Worker / görev yöneticisi:** Kuyruktan tek seferde bir görev alır; iptal, zaman aşımı, yeniden başlatma sonrası toparlanma ve idempotency kurallarını uygular. İlerleme, test sonuçları, değişen dosyalar ve hatalar SQLite olaylarına yazılır.
-- **Qoder çalıştırıcısı:** Qoder CLI 1.1.111'i ayrı ve en az yetkili Linux kimliği/profili altında çalıştırır. Her görev için ayrı checkout kullanır. Ticket DB, API kimlik bilgileri, GitHub App özel anahtarı, kullanıcı ev dizinleri, imzalayıcı anahtarları veya ilgisiz depolar Qoder'a açılmaz. CLI izin modu tek başına güvenlik sınırı değildir; OS/systemd izolasyonu gerekir.
+- **Worker / görev yöneticisi:** Kuyruktan tek seferde bir görev alır; iptal, zaman aşımı, yeniden başlatma sonrası toparlanma ve idempotency kurallarını uygular. Qoder'ı doğrudan aynı kullanıcıyla başlatmaz; yalnızca görev checkout'una ACL açıp yerel broker soketine bağlanır.
+- **Qoder broker:** `/run/tv-ticket-qoder-runner.sock` üzerinden yalnızca `tv-ticket-agent` grubundan istek alır. Task UUID ve checkout sahipliğini kontrol eder; her görev için ayrı systemd geçici birimi başlatır. Broker root servisidir ancak dar bir yetenek kümesiyle çalışır ve genel amaçlı komut çalıştırma API'si sunmaz.
+- **Qoder çalıştırıcısı:** Qoder CLI 1.1.111'i `tv-ticket-qoder` UID/GID 992/983 altında çalıştırır. Profil `/var/lib/tv-ticket-qoder` altında, yalnızca Qoder tarafından okunabilir. Her görev kendi checkout'unda çalışır. DB, API kimlik bilgileri, GitHub App anahtarı, eski profil, yedekler, imzalayıcı verileri, kullanıcı ev dizinleri, kardeş görev checkout'ları ve diğer uygulama depoları Qoder'a kapalıdır. Android SDK yalnızca salt-okunur derleme/test girdisi olarak bırakılır.
 - **GitHub yayınlayıcısı:** Yalnızca `dincer552/tv-apk` deposuna sınırlandırılmış GitHub App yetkisiyle görev branch'ini gönderir ve PR açar. GitHub kimlik bilgileri Qoder sürecine verilmez.
 - **CI ve imzalama:** PR üzerinde mevcut test/build kontrolleri çalışır. İlk aşamada merge insan onayı gerektirir. Merge sonrasında mevcut OIDC merkezi APK imzalayıcı ve release workflow'u kullanılır; ikinci bir CI/CD veya imzalama sistemi kurulmaz.
 
@@ -79,27 +81,54 @@ Hata, iptal veya zaman aşımında görev sonucu ve redakte edilmiş hata olayı
 - Android olay yenileme aralığı: mevcut entegrasyonda 5 saniye.
 - Hata notu ve tanılama JSON'u aynı görev oluşturma isteğinde birlikte gönderilir.
 
+## Uygulama aşamaları ve doğrulanmış durum
+
+Güncelleme tarihi: **12 Aralık 2026**. Aşağıdaki durumlar VM'de ve GitHub'da gerçekleştirilen denetim/test sonuçlarına dayanır.
+
+| Aşama | Durum | Doğrulama |
+|---|---|---|
+| 1. Başlangıç denetimi ve güvenli yedek | **BİTTİ** | VM, servisler, Qoder 1.1.111, workflow ve signer denetlendi; DB/config/profil yedeği alındı. |
+| 2. Qoder çalışma izolasyonu | **BİTTİ** | Ayrı UID/profil, socket broker, systemd sandbox, erişim engeli testleri ve headless model isteği geçti. |
+| 3. Worker olayları ve güvenli/makine-okunur loglar | **DEVAM EDİYOR** | Mevcut REST/SQLite worker korunuyor. Stream-JSON ayrıştırması, dosya/test olaylarının yapılandırılmış kaydı ve tüm log çıktılarında redaksiyon henüz tamamlanmadı. |
+| 4. GitHub yayınlama ve güvenli PR/CI akışı | **BEKLEMEDE** | Repo kapsamlı GitHub App kurulum kimliği/anahtarının varlığı ve izinleri doğrulanmadan otomatik yayın etkinleştirilmeyecek. |
+| 5. Android arayüzü ve uçtan uca telefon testi | **BEKLEMEDE** | Mevcut ekran/API korunuyor; bu aşamanın yeni E2E doğrulaması henüz yapılmadı. |
+
+### Aşama 1 — Başlangıç denetimi ve güvenli yedek: BİTTİ
+
+- Ubuntu 24.04 VM, API, worker ve merkezi `apk-signing.service` incelendi.
+- Yerel API sağlık ve hazır olma uçları başarılı: `/v1/health` ve `/v1/ready`.
+- Merkezi signer yerel sağlık sonucu: `ok:true`, `oidc:true`. Mevcut signer veya anahtarları değiştirilmedi.
+- GitHub `dincer552/tv-apk` deposu ve `.github/workflows/android-build.yml` incelendi. PR doğrulama/build akışı ile main dalında mevcut OIDC release akışı korunuyor.
+- Qoder CLI sürümü `1.1.111`; mevcut profilin yedeği alındı ve kopyalanan özel profil altında gerçek, zararsız headless model isteği başarılı oldu.
+- API test takımı: **10/10 geçti**. Testlerde yetkilendirme, cihaz kapsamı, tekrar saldırısı/idempotency, event, iptal, geçmiş, yeniden başlatma ve DB geri yükleme davranışları kontrol edildi.
+- Canlı SQLite için online backup alındı; yedek kopyada `PRAGMA integrity_check = ok`.
+- Agent kodu/ayarları, systemd servis dosyaları ve eski Qoder profili aynı root-only arşive alındı. Yedek dizini root:root `0700`; DB, arşiv ve manifest `0600`. Yalnızca VM üzerinde saklanır:
+  `/var/backups/tv-ticket-agent-phase1-20261212T171152Z`
+- Yedek manifestinde SHA-256 değerleri kaydedildi; gizli dosya içerikleri loglara veya rapora yazdırılmadı.
+
+### Aşama 2 — Qoder çalışma izolasyonu: BİTTİ
+
+- API ve görev worker'ı mevcut güvenilir servis kimliğinde kaldı: `tv-ticket-agent` UID 993 / GID 984.
+- Qoder için bağımsız sistem hesabı oluşturuldu: `tv-ticket-qoder` UID 992 / GID 983. İki hesap arasında ortak çalışma grubu yoktur.
+- Qoder profili `/var/lib/tv-ticket-qoder` altında yalnızca Qoder kullanıcısının erişebildiği `0700` izinlerle tutulur. Eski ortak profil içeriği yedek sonrasında temizlendi; eski yol root:root `000` izinli boş dizin olarak bırakıldı.
+- `tv-ticket-qoder-runner.socket` ve `tv-ticket-qoder-runner.service` eklendi. Worker yalnızca yerel socket client üzerinden istek iletir. Broker task UUID/checkout sahipliğini doğrular ve Qoder'ı her görev için ayrı systemd geçici biriminde başlatır.
+- Qoder birimi `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectProc`, boş capability kümesi, CPU/bellek/zaman sınırları ve görev bazlı `ReadWritePaths` kullanır. Geniş yetki/bypass-permissions kullanılmaz.
+- Worker, yalnızca aktif görev checkout'una geçici ACL verir; görevden sonra Qoder ACL'leri kaldırılır ve dosya sahipliği worker kimliğine geri alınır.
+- Qoder'ın erişemediği yollar arasında Ticket SQLite, API/GitHub credential dizini, eski profil, yedekler, agent kaynak kodu/logları, signer kodu/verisi, `/home` repo'ları, diğer `/opt` uygulamaları, web projeleri, Docker verisi ve kardeş görev checkout'ları bulunur. Android SDK salt-okunur derleme/test girdisi olarak kullanılabilir.
+- Gerçek Qoder headless istekleri ayrı UID/profil altında başarılı oldu. Worker kimliği üzerinden broker client ile de zararsız entegrasyon smoke testi geçti.
+- Ayrı sandbox erişim denetimi: **7/7 yasaklı alan engellendi**; görev checkout'u okuma/yazma başarılı oldu.
+- Worker servisinin HOME yolu yeni profile taşındı; worker ve API servisleri, Qoder broker socket'i ve signer servisinin tamamı test sonrasında aktif kaldı.
+- Python kaynak sözdizimi ve systemd unit doğrulaması başarılı; API test takımı yeniden **10/10 geçti**.
+
 ### Doğrulama ve güvenli yayın şartları
 
-- API sağlık/hazır olma ve SQLite görev testleri.
-- Ayrı Qoder kimliği, profil izinleri ve gerçek, zararsız headless model isteği.
-- Qoder'ın görev dışı dosyalara ve sır saklanan dizinlere erişemediğinin kontrolü.
+- Qoder'ın görev dışı dosyalara ve sır saklanan dizinlere erişemediğinin test edilmesi.
 - Makine tarafından okunabilir, redakte edilmiş ilerleme/sonuç olayları; iptal, timeout ve worker restart testleri.
 - GitHub App kurulumunun yalnızca `dincer552/tv-apk` için gerekli içerik ve PR izinlerine sahip olduğunun doğrulanması.
 - PR CI sonuçları ve insan onaylı merge.
 - Mevcut OIDC signer üzerinden imzalı APK; paket adı, sürüm, imza ve SHA-256 doğrulaması.
 - Android'den görev oluşturma, listeleme, detay ve olayları okuma uçtan uca testi.
 
-### Mevcut durum ve açık doğrulama noktaları
-
-Aşağıdakiler son teknik denetimde gözlemlenen başlangıç durumudur; mimarinin tamamlandığı anlamına gelmez:
-
-- REST/SQLite API ve Android görev merkezi entegrasyonu mevcut; API sağlık kontrolleri başarılı.
-- API ve worker servisleri aktif olarak gözlemlendi.
-- Mevcut merkezi OIDC imzalayıcı sağlık kontrolü başarılı; mevcut imzalama workflow'u korunmalıdır.
-- Qoder CLI 1.1.111 kurulu; ancak ayrı kimlik/profil altında gerçek model isteği ve kimlik doğrulaması henüz kanıtlanmış değildir.
-- API/worker/Qoder aynı Linux kimliğiyle çalıştığı için Qoder izolasyonu tamamlanmış sayılmaz.
-- `/etc/tv-ticket-agent/` altında beklenen GitHub App kimlik dosyalarının mevcut olduğu doğrulanmamıştır. Yetkili, depo-sınırlı kurulum doğrulanmadan otomatik PR yayını hazır kabul edilmez.
-- Bu engeller giderilene kadar görevler tamamlandı/çözüldü olarak işaretlenmemeli; imzalama altyapısı veya çalışan üretim servisleri riske atılmamalıdır.
+**Kalan önemli yayın engeli:** Son denetimde `/etc/tv-ticket-agent/` altındaki repo-sınırlı GitHub App kimlik dosyalarının mevcut ve yetkili olduğu doğrulanamadı. Kimlik bilgisi uydurulmayacak veya Qoder'a aktarılmayacak. Bu doğrulanana kadar otomatik branch push/PR yayınlama hazır kabul edilmez.
 
 **Güvenlik ilkesi:** Çalışan servisi koru, önce yedekle, en az yetkiyi uygula, her aşamayı test et ve yalnızca kanıtlanan sonucu başarılı olarak raporla.
