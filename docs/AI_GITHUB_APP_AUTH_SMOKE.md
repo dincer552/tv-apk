@@ -1,0 +1,1 @@
+Temporary GitHub App authentication smoke test. This file is removed with the test branch.\n
