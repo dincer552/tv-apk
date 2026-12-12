@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.PrivateKey
 import java.security.Signature
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
@@ -79,8 +80,8 @@ object TicketDeviceKeys {
 
     fun sign(context: Context, canonical: String): String {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val privateKey = keyStore.getKey(KEY_ALIAS, null)
-            ?: error("Ticket cihaz anahtarı bulunamadı")
+        val privateKey = keyStore.getKey(KEY_ALIAS, null) as? PrivateKey
+            ?: error("Ticket cihaz özel anahtarı bulunamadı")
         val signer = Signature.getInstance("SHA256withECDSA")
         signer.initSign(privateKey)
         signer.update(canonical.toByteArray(Charsets.UTF_8))

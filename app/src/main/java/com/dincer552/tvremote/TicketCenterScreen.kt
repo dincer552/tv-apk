@@ -285,7 +285,7 @@ fun TicketCenterScreen(
             }
             if (listError != null) {
                 Text(listError!!, color = TcError, fontSize = 12.sp)
-                Button(onClick = refreshLists) { Text("YENİDEN DENE") }
+                Button(onClick = { refreshLists() }) { Text("YENİDEN DENE") }
             }
             if (actionError != null) {
                 Text(actionError!!, color = TcError, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
@@ -415,7 +415,7 @@ fun TicketCenterScreen(
             Spacer(Modifier.height(16.dp))
             when {
                 TicketStatus.isActive(ticket.status) && ticket.status != TicketStatus.NEEDS_USER -> {
-                    Button(onClick = doCancel, modifier = Modifier.fillMaxWidth(), enabled = !detailLoading) {
+                    Button(onClick = { doCancel() }, modifier = Modifier.fillMaxWidth(), enabled = !detailLoading) {
                         Text("İPTAL ET")
                     }
                 }
@@ -428,7 +428,7 @@ fun TicketCenterScreen(
                             singleLine = true, modifier = Modifier.weight(1f),
                             placeholder = { Text("Yeni mesaj...") }
                         }
-                        Button(onClick = doReply, enabled = !replying) {
+                        Button(onClick = { doReply() }, enabled = !replying) {
                             if (replying) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                             else Text(if (ticket.status == TicketStatus.NEEDS_USER) "YANITI GÖNDER" else "TEKRAR BAŞLAT")
                         }
