@@ -54,7 +54,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Upload unsigned release for signing
-        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
         uses: actions/upload-artifact@v4
         with:
           name: tv-remote-unsigned-${{ env.APP_VERSION_NAME }}
@@ -65,7 +65,7 @@ jobs:
   release:
     name: Sign and publish TV Remote
     needs: validate
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

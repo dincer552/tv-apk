@@ -1,0 +1,221 @@
+package com.dincer552.tvremote
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+const val TICKET_API_BASE_URL = "https://tickets.dinceryuksek.com"
+class TicketApiException(override val message: String, val httpCode: Int? = null, cause: Throwable? = null) : Exception(message, cause)
+private data class TicketHttpResponse(val code: Int, val message: String, val body: String)
+
+class TicketApiClient(
+    private val context: Context,
+    private val client: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(60, TimeUnit.SECONDS).build(),
+    private val executor: java.util.concurrent.ExecutorService = Executors.newSingleThreadExecutor(),
+    private val mainHandler: Handler = Handler(Looper.getMainLooper())
+) {
+    interface Callback<T> {
+        fun onSuccess(data: T)
+        fun onFailure(error: TicketApiException)
+    }
+
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    fun appVersion(): String = runCatching {
+        @Suppress("DEPRECATION")
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0.0"
+    }.getOrDefault("1.0.0")
+
+    fun close() {
+        executor.shutdownNow()
+        client.dispatcher.executorService.shutdown()
+        client.connectionPool.evictAll()
+    }
+
+    fun enroll(label: String, publicKeyPem: String, enrollmentCode: String, callback: Callback<Unit>) {
+        val body = org.json.JSONObject()
+            .put("device_id", TicketDeviceKeys.deviceId(context))
+            .put("label", label)
+            .put("public_key_pem", publicKeyPem)
+            .put("enrollment_code", enrollmentCode.trim())
+            .toString().toByteArray(Charsets.UTF_8)
+        call("POST", "/v1/devices/enroll", body, signed = false,
+            onResponse = { response ->
+                when (response.code) {
+                    201 -> { TicketDeviceKeys.markRegistered(context); callback.onSuccess(Unit) }
+                    409 -> callback.onFailure(TicketApiException("Bu cihaz kimliği zaten kayıtlı. Yeni eşleştirme başlatın.", 409))
+                    else -> callback.onFailure(httpError(response))
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun createTicket(note: String, logSnapshot: String?, callback: Callback<String>) {
+        val device = org.json.JSONObject()
+            .put("manufacturer", android.os.Build.MANUFACTURER)
+            .put("model", android.os.Build.MODEL)
+            .put("android_version", android.os.Build.VERSION.RELEASE)
+        val root = org.json.JSONObject().put("note", note).put("app_version", appVersion()).put("device", device)
+        if (logSnapshot != null) root.put("log_snapshot", logSnapshot)
+        val body = root.toString().toByteArray(Charsets.UTF_8)
+        call("POST", "/v1/tickets", body,
+            extraHeaders = mapOf("Idempotency-Key" to UUID.randomUUID().toString()),
+            onResponse = { response ->
+                when (response.code) {
+                    200, 201, 202 -> {
+                        val json = runCatching { org.json.JSONObject(response.body) }.getOrNull()
+                        val id = json?.optJSONObject("ticket")?.optString("ticket_id")?.takeIf { it.isNotBlank() }
+                            ?: json?.optString("ticket_id")?.takeIf { it.isNotBlank() }
+                            ?: json?.optString("id")?.takeIf { it.isNotBlank() }
+                        if (id != null) callback.onSuccess(id)
+                        else callback.onFailure(TicketApiException("Sunucu tiket kimliğini döndürmedi.", response.code))
+                    }
+                    else -> callback.onFailure(httpError(response))
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun tickets(status: String, limit: Int = 100, callback: Callback<TicketPage>) {
+        val safeStatus = if (status == "history") "history" else "active"
+        val safeLimit = limit.coerceIn(1, 100)
+        call("GET", "/v1/tickets?status=$safeStatus&limit=$safeLimit", ByteArray(0),
+            onResponse = { response ->
+                if (response.code != 200) callback.onFailure(httpError(response))
+                else {
+                    val json = runCatching { org.json.JSONObject(response.body) }.getOrNull()
+                    if (json == null) callback.onFailure(TicketApiException("Sunucu yanıtı çözümlenemedi.", response.code))
+                    else callback.onSuccess(json.toTicketPage())
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun ticket(uuid: String, callback: Callback<TicketDetail>) {
+        call("GET", "/v1/tickets/$uuid", ByteArray(0),
+            onResponse = { response ->
+                when (response.code) {
+                    200 -> {
+                        val json = runCatching { org.json.JSONObject(response.body) }.getOrNull()
+                        if (json == null) callback.onFailure(TicketApiException("Tiket ayrıntısı çözümlenemedi.", response.code))
+                        else callback.onSuccess(json.toTicketDetail())
+                    }
+                    404 -> callback.onFailure(TicketApiException("Tiket bulunamadı.", 404))
+                    else -> callback.onFailure(httpError(response))
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun events(uuid: String, after: Long, limit: Int = 100, callback: Callback<TicketEvents>) {
+        val safeAfter = after.coerceAtLeast(0)
+        val safeLimit = limit.coerceIn(1, 100)
+        call("GET", "/v1/tickets/$uuid/events?after=$safeAfter&limit=$safeLimit", ByteArray(0),
+            onResponse = { response ->
+                if (response.code != 200) callback.onFailure(httpError(response))
+                else {
+                    val json = runCatching { org.json.JSONObject(response.body) }.getOrNull()
+                    if (json == null) callback.onFailure(TicketApiException("Olay kayıtları çözümlenemedi.", response.code))
+                    else callback.onSuccess(json.toTicketEvents())
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun reply(uuid: String, note: String, callback: Callback<Unit>) {
+        val body = org.json.JSONObject().put("note", note).toString().toByteArray(Charsets.UTF_8)
+        call("POST", "/v1/tickets/$uuid/reply", body,
+            extraHeaders = mapOf("Idempotency-Key" to UUID.randomUUID().toString()),
+            onResponse = { response ->
+                if (response.code in setOf(200, 201, 202, 204)) callback.onSuccess(Unit)
+                else callback.onFailure(httpError(response))
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun cancel(uuid: String, callback: Callback<Unit>) {
+        call("POST", "/v1/tickets/$uuid/cancel", "{}".toByteArray(Charsets.UTF_8),
+            onResponse = { response ->
+                if (response.code in setOf(200, 202, 204)) callback.onSuccess(Unit)
+                else callback.onFailure(httpError(response))
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    private fun call(
+        method: String,
+        pathAndQuery: String,
+        body: ByteArray,
+        extraHeaders: Map<String, String> = emptyMap(),
+        signed: Boolean = true,
+        onResponse: (TicketHttpResponse) -> Unit,
+        onFailure: (TicketApiException) -> Unit
+    ) {
+        executor.execute {
+            try {
+                val builder = Request.Builder().url("$TICKET_API_BASE_URL$pathAndQuery").header("Accept", "application/json")
+                val requestBody = if (method == "GET" || method == "HEAD") null else body.toRequestBody(jsonMediaType)
+                builder.method(method, requestBody)
+                if (body.isNotEmpty()) builder.header("Content-Type", "application/json; charset=utf-8")
+                if (signed) {
+                    val deviceId = TicketDeviceKeys.registeredDeviceId(context)
+                        ?: throw TicketApiException("Cihaz henüz eşleştirilmedi. Tek kullanımlık kodla eşleştirin.")
+                    TicketSigner.headers(context, deviceId, method, pathAndQuery, body)
+                        .forEach { (name, value) -> builder.header(name, value) }
+                }
+                extraHeaders.forEach { (name, value) -> builder.header(name, value) }
+
+                client.newCall(builder.build()).execute().use { response ->
+                    val copy = TicketHttpResponse(response.code, response.message, response.body?.string().orEmpty())
+                    if (copy.code == 401 || copy.code == 403) TicketDeviceKeys.markUnregistered(context)
+                    mainHandler.post { onResponse(copy) }
+                }
+            } catch (error: Exception) {
+                val apiError = if (error is TicketApiException) error else networkError(error)
+                mainHandler.post { onFailure(apiError) }
+            }
+        }
+    }
+
+    private fun httpError(response: TicketHttpResponse): TicketApiException {
+        val detail = runCatching {
+            val json = org.json.JSONObject(response.body)
+            json.optString("message").ifBlank { json.optJSONObject("error")?.optString("message").orEmpty() }
+        }.getOrNull().orEmpty()
+        return when (response.code) {
+            400 -> TicketApiException(detail.ifBlank { "Gönderilen bilgiler geçersiz." }, 400)
+            401, 403 -> TicketApiException("Cihaz sunucu tarafından kabul edilmedi veya yetkisi iptal edildi. Yeniden eşleştirin.", response.code)
+            404 -> TicketApiException("İstenen tiket bulunamadı.", 404)
+            409 -> TicketApiException(detail.ifBlank { "İşlem çakıştı. Listeyi yenileyin." }, 409)
+            429 -> TicketApiException("Çok fazla istek gönderildi. Biraz bekleyip tekrar deneyin.", 429)
+            in 500..599 -> TicketApiException("Sunucu geçici bir hata verdi (${response.code}). Daha sonra tekrar deneyin.", response.code)
+            else -> TicketApiException(detail.ifBlank { "Sunucu yanıtı: ${response.code} ${response.message}" }, response.code)
+        }
+    }
+
+    private fun networkError(error: Exception): TicketApiException = when (error) {
+        is SocketTimeoutException -> TicketApiException("İstek zaman aşımına uğradı. Daha sonra tekrar deneyin.", cause = error)
+        is UnknownHostException -> TicketApiException("Sunucu adresine ulaşılamadı. İnternet bağlantısını kontrol edin.", cause = error)
+        is IOException -> TicketApiException("Sunucu bağlantısı kesildi. İnternet bağlantısını kontrol edin.", cause = error)
+        else -> TicketApiException("Ağ hatası: ${error.message ?: error.javaClass.simpleName}", cause = error)
+    }
+}

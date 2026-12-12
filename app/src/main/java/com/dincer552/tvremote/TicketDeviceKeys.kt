@@ -1,0 +1,90 @@
+package com.dincer552.tvremote
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.PrivateKey
+import java.security.Signature
+import java.security.interfaces.ECPublicKey
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import java.util.UUID
+
+object TicketDeviceKeys {
+    private const val PREFS_NAME = "tv_ticket_center_v1"
+    private const val KEY_DEVICE_ID = "ticket_device_id"
+    private const val KEY_REGISTERED = "ticket_device_registered"
+    private const val KEY_ALIAS = "tv_ticket_device_key_v1"
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isRegistered(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_REGISTERED, false) &&
+            !prefs(context).getString(KEY_DEVICE_ID, null).isNullOrBlank()
+
+    fun savedDeviceId(context: Context): String? =
+        prefs(context).getString(KEY_DEVICE_ID, null)?.takeIf { it.isNotBlank() }
+
+    fun registeredDeviceId(context: Context): String? =
+        savedDeviceId(context).takeIf { isRegistered(context) }
+
+    fun deviceId(context: Context): String {
+        savedDeviceId(context)?.let { return it }
+        val id = UUID.randomUUID().toString()
+        prefs(context).edit().putString(KEY_DEVICE_ID, id).putBoolean(KEY_REGISTERED, false).apply()
+        return id
+    }
+
+    fun markRegistered(context: Context) {
+        prefs(context).edit().putBoolean(KEY_REGISTERED, true).apply()
+    }
+
+    fun markUnregistered(context: Context) {
+        prefs(context).edit().putBoolean(KEY_REGISTERED, false).apply()
+    }
+
+    fun rotateDeviceId(context: Context): String {
+        val id = UUID.randomUUID().toString()
+        prefs(context).edit().putString(KEY_DEVICE_ID, id).putBoolean(KEY_REGISTERED, false).apply()
+        return id
+    }
+
+    fun loadOrCreateKey(context: Context): ECPublicKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val publicKey = runCatching {
+            keyStore.getCertificate(KEY_ALIAS)?.publicKey as? ECPublicKey
+        }.getOrNull()
+        if (publicKey != null) return publicKey
+
+        runCatching { keyStore.deleteEntry(KEY_ALIAS) }
+        val spec = KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
+            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_SHA256)
+            .setUserAuthenticationRequired(false)
+            .build()
+
+        return KeyPairGenerator.getInstance("EC", "AndroidKeyStore").run {
+            initialize(spec)
+            generateKeyPair().public as ECPublicKey
+        }
+    }
+
+    fun publicKeyPem(context: Context): String {
+        val der = loadOrCreateKey(context).encoded
+        val encoded = Base64.getEncoder().encodeToString(der).chunked(64).joinToString("\n")
+        return "-----BEGIN PUBLIC KEY-----\n$encoded\n-----END PUBLIC KEY-----\n"
+    }
+
+    fun sign(context: Context, canonical: String): String {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val privateKey = keyStore.getKey(KEY_ALIAS, null) as? PrivateKey
+            ?: error("Ticket cihaz özel anahtarı bulunamadı")
+        val signer = Signature.getInstance("SHA256withECDSA")
+        signer.initSign(privateKey)
+        signer.update(canonical.toByteArray(Charsets.UTF_8))
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(signer.sign())
+    }
+}
