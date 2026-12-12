@@ -93,7 +93,7 @@ Güncelleme tarihi: **12 Aralık 2026**. Durumlar mevcut VM, SQLite, Qoder headl
 | 1. Başlangıç denetimi ve güvenli yedek | **BİTTİ** | VM, servisler, Qoder 1.1.111, workflow ve signer denetlendi; DB/config/profil yedeği alındı. |
 | 2. Qoder çalışma izolasyonu | **BİTTİ** | Ayrı UID/profil, socket broker, systemd sandbox, erişim engeli testleri ve headless model isteği geçti. |
 | 3. Worker olayları ve güvenli/makine-okunur loglar | **BİTTİ** | Stream-json ayrıştırması, redaksiyon, dosya/test/commit olayları, canlı sentetik görev ve iptal akışı doğrulandı; 16/16 test geçti. |
-| 4. GitHub yayınlama ve güvenli PR/CI akışı | **DEVAM EDİYOR** | Repo kapsamlı token ile PR açıldı; PR build/test CI başarılı. İnsan onaylı merge ve main dalındaki OIDC imzalı release doğrulaması bekliyor. |
+| 4. GitHub yayınlama ve güvenli PR/CI akışı | **DEVAM EDİYOR** | Repo-sınırlı token, branch push/PR, Qoder Bash izni ve worker diff/commit canlı sentetik testte geçti. PR #5 CI çalışıyor; insan onaylı merge ve main OIDC release doğrulaması bekliyor. |
 | 5. Android arayüzü ve uçtan uca telefon testi | **BEKLEMEDE** | Mevcut ekran/API korunuyor; bu aşamanın yeni E2E telefon testi henüz yapılmadı. |
 
 ### Aşama 1 — Başlangıç denetimi ve güvenli yedek: BİTTİ
@@ -141,11 +141,17 @@ Güncelleme tarihi: **12 Aralık 2026**. Durumlar mevcut VM, SQLite, Qoder headl
 
 ### Doğrulama ve güvenli yayın şartları
 
-- GitHub App helper'ı, `dincer552/tv-apk` repo ID'sine ve `contents:write` / `pull_requests:write` izinlerine kısıtlanmış kısa ömürlü token ile branch push ve PR açma testini geçti. Qoder bu kimlik bilgilerini almaz.
-- PR CI sonuçları ve insan onaylı merge.
-- Mevcut OIDC signer üzerinden imzalı APK; paket adı, sürüm, imza ve SHA-256 doğrulaması.
-- Android'den görev oluşturma, listeleme, detay ve olayları okuma uçtan uca testi.
+### Aşama 4 — GitHub yayınlama ve güvenli PR/CI akışı: DEVAM EDİYOR
 
-**Kalan yayın aşaması:** PR #4 smoke doğrulaması için açık bırakıldı. Build/test CI başarılıdır; signer job'ının PR'da atlanması beklenen davranıştır. İnsan onaylı merge ve main dalında mevcut OIDC signer üzerinden imzalı APK'nın paket/sürüm/imza/SHA-256 doğrulaması tamamlanmadan hiçbir görev `resolved` kabul edilmez. Kurulum kapsamı ayrıca denetlenmeli; worker token'ı her çağrıda hedef depoya ve gereken minimum izinlere kısıtlanmalıdır.
+- GitHub App helper'ı düzeltildi: kurulum keşfi için geniş yetkili installation token üretilmiyor. App JWT ile kurulum ve public repository ID bulunuyor; token doğrudan yalnızca `dincer552/tv-apk` repository ID'si ve `contents:write` / `pull_requests:write` izinleriyle isteniyor.
+- Canlı token doğrulaması: `GET /installation/repositories` yanıtında yalnızca `dincer552/tv-apk` görüldü. Geçici doğrulama dalı oluşturuldu ve aynı token ile silindi. Başka depo erişimi doğrulanmadı/sağlanmadı.
+- Qoder'ın Bash aracı için eksik olan güvenilir çalışma dizini izni bulundu. Profilde yalnızca `/var/lib/tv-ticket-agent/workspaces` güvenilir dizin listesine eklendi; önceki profil dosyası root-only yedeklendi. `accept_edits`, ayrı UID ve systemd sandbox aynen korundu; bypass/ geniş yetki açılmadı.
+- Canlı sentetik görevde Qoder dosya oluşturdu; worker `git diff --check` kontrolünü **başarılı** çalıştırdı, tek dosyayı commit etti ve güvenilir yayınlayıcı branch push + PR açtı. Qoder GitHub token'ını almadı.
+- Uçtan uca smoke PR: [PR #5 — Phase 4 publisher E2E](https://github.com/dincer552/tv-apk/pull/5). Yalnızca `PHASE4_PUBLISHER_E2E.md` tek satırlık test dosyasını içerir; üretim uygulama kodu/workflow değişikliği değildir ve merge edilmeyecektir.
+- PR #5 Actions: [run 49010107015](https://github.com/dincer552/tv-apk/actions/runs/49010107015). Son kontrol anında Android unit test/build adımı çalışıyordu; nihai CI sonucu henüz alınmadı.
+- API/worker test takımı yeniden **16/16 geçti**. API health/readiness, SQLite hazır olma ve mevcut signer `oidc:true` kontrolü başarılı; beş üretim servisi aktif kaldı.
+- Eski geniş token akışı kaldırıldı; mevcut OIDC imzalayıcıya ve imzalama anahtarlarına dokunulmadı.
+
+**Kalan yayın aşaması:** PR #5 CI sonucunun başarılı olması, insan tarafından onaylanmış gerçek bir değişiklik PR'ının merge edilmesi ve merge sonrasında main workflow'un mevcut OIDC signer üzerinden imzalı APK üretip paket adı/sürüm/imza/SHA-256 doğrulamasını geçmesi gerekiyor. PR #5 yalnızca smoke testidir; merge edilmeyecektir. İnsan onayı olmadan otomatik merge yapılmaz. Android telefon E2E testi Aşama 5 kapsamındadır.
 
 **Güvenlik ilkesi:** Çalışan servisi koru, önce yedekle, en az yetkiyi uygula, her aşamayı test et ve yalnızca kanıtlanan sonucu başarılı olarak raporla.
