@@ -157,7 +157,7 @@ object SamsungIr {
 
 private enum class AppScreen {
     REMOTE, BUTTON_LIST, BUTTON_SETTINGS, IR_INFO, WIFI_SETUP,
-    AC_BUTTON_LIST, AC_BUTTON_SETTINGS, SYSTEM_TOOLS
+    AC_BUTTON_LIST, AC_BUTTON_SETTINGS, SYSTEM_TOOLS, TICKET_CENTER
 }
 private enum class DeviceMode { TV, AIR_CONDITIONER }
 
@@ -697,6 +697,15 @@ private fun TvRemoteApp(
                 onExportJson = onExportWifiDiagnostics,
                 onSendLogs = onSendWifiDiagnostics,
                 onClearLogs = onClearWifiDiagnostics,
+                onOpenTicketCenter = { screen = AppScreen.TICKET_CENTER },
+                onBack = { screen = AppScreen.REMOTE }
+            )
+            AppScreen.TICKET_CENTER -> TicketCenterScreen(
+                context = androidx.compose.ui.platform.LocalContext.current,
+                diagnostics = diagnostics,
+                tvHost = initialWifiHost.ifBlank { wifiHost },
+                savedTokenPresent = savedWifiTokenPresent,
+                savedTokenRejected = savedWifiTokenRejected,
                 onBack = { screen = AppScreen.REMOTE }
             )
             AppScreen.AC_BUTTON_LIST -> AcButtonListScreen(
@@ -1689,6 +1698,7 @@ private fun SystemToolsScreen(
     onExportJson: () -> Unit,
     onSendLogs: () -> Unit,
     onClearLogs: () -> Unit,
+    onOpenTicketCenter: () -> Unit,
     onBack: () -> Unit
 ) {
     val eventCount = remember(refreshVersion) { diagnostics.eventCount() }
@@ -1748,6 +1758,9 @@ private fun SystemToolsScreen(
         }
         OutlinedButton(onClick = onSendLogs, modifier = Modifier.fillMaxWidth()) {
             Text("VM'YE LOG GÖNDER")
+        }
+        OutlinedButton(onClick = onOpenTicketCenter, modifier = Modifier.fillMaxWidth()) {
+            Text("AI HATA ÇÖZÜM MERKEZİ")
         }
         OutlinedButton(onClick = { confirmClear = true }, modifier = Modifier.fillMaxWidth()) {
             Text("GÜNLÜĞÜ TEMİZLE")
