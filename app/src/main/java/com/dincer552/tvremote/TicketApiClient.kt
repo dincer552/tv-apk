@@ -207,8 +207,8 @@ class TicketApiClient(
             404 -> TicketApiException("İstenen tiket bulunamadı.", 404)
             409 -> TicketApiException(detail.ifBlank { "İşlem çakıştı. Listeyi yenileyin." }, 409)
             429 -> TicketApiException("Çok fazla istek gönderildi. Biraz bekleyip tekrar deneyin.", 429)
-            in 500..599 -> TicketApiException("Sunucu geçici bir hata verdi (\${response.code}). Daha sonra tekrar deneyin.", response.code)
-            else -> TicketApiException(detail.ifBlank { "Sunucu yanıtı: \${response.code} \${response.message}" }, response.code)
+            in 500..599 -> TicketApiException("Sunucu geçici bir hata verdi (${response.code}). Daha sonra tekrar deneyin.", response.code)
+            else -> TicketApiException(detail.ifBlank { "Sunucu yanıtı: ${response.code} ${response.message}" }, response.code)
         }
     }
 
@@ -216,6 +216,6 @@ class TicketApiClient(
         is SocketTimeoutException -> TicketApiException("İstek zaman aşımına uğradı. Daha sonra tekrar deneyin.", cause = error)
         is UnknownHostException -> TicketApiException("Sunucu adresine ulaşılamadı. İnternet bağlantısını kontrol edin.", cause = error)
         is IOException -> TicketApiException("Sunucu bağlantısı kesildi. İnternet bağlantısını kontrol edin.", cause = error)
-        else -> TicketApiException("Ağ hatası: \${error.message ?: error.javaClass.simpleName}", cause = error)
+        else -> TicketApiException("Ağ hatası: ${error.message ?: error.javaClass.simpleName}", cause = error)
     }
 }
