@@ -149,7 +149,7 @@ Güncelleme tarihi: **12 Aralık 2026**. Durumlar mevcut VM, SQLite, Qoder headl
 - Qoder'ın Git `dubious ownership` kontrolü için broker, her görev sürecine yalnızca o görevin checkout yolunu `safe.directory` olarak tanımlayan geçici Git environment ayarını geçirir; genel Git güven sınırı genişletilmez.
 - Canlı sentetik görevde Qoder dosya oluşturdu; worker `git diff --check` kontrolünü **başarılı** çalıştırdı, tek dosyayı commit etti ve güvenilir yayınlayıcı branch push + PR açtı. Qoder GitHub token'ını almadı.
 - Uçtan uca smoke PR: [PR #5 — Phase 4 publisher E2E](https://github.com/dincer552/tv-apk/pull/5). Yalnızca `PHASE4_PUBLISHER_E2E.md` tek satırlık test dosyasını içerir; üretim uygulama kodu/workflow değişikliği değildir ve merge edilmeyecektir.
-- PR #5 Actions: [run 49010107015](https://github.com/dincer552/tv-apk/actions/runs/49010107015). Son kontrol anında Android unit test/build adımı çalışıyordu; nihai CI sonucu henüz alınmadı.
+- PR #5 Actions: [run 49010107015](https://github.com/dincer552/tv-apk/actions/runs/49010107015). Android unit testleri ve debug/release APK build başarılı; debug APK `tv-remote-debug-1.0.127` artifact olarak yüklendi (9.97 MB). PR bağlamında imzalı release işi beklendiği gibi `skipped`; test PR'ı kapatıldı, merge edilmedi.
 - API/worker test takımı yeniden **16/16 geçti**. API health/readiness, SQLite hazır olma ve mevcut signer `oidc:true` kontrolü başarılı; beş üretim servisi aktif kaldı.
 - Eski geniş token akışı kaldırıldı; mevcut OIDC imzalayıcıya ve imzalama anahtarlarına dokunulmadı.
 
