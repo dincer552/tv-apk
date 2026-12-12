@@ -1,0 +1,226 @@
+import base64, hashlib, json, sys, tempfile, threading, time, unittest, urllib.error, urllib.request, uuid
+from pathlib import Path
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import main
+import backup
+import worker
+
+class ApiTests(unittest.TestCase):
+ def setUp(self):
+  self.temp=tempfile.TemporaryDirectory()
+  main.DB=Path(self.temp.name)/"tickets.sqlite3"
+  main.migrate()
+  self.key=ec.generate_private_key(ec.SECP256R1())
+  pub=self.key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+  c=main.db()
+  c.execute("INSERT INTO ticket_devices(device_id,public_key_pem,label,created_at) VALUES(?,?,?,?)",("test-device",pub,"test",main.now()))
+  c.close()
+  self.srv=main.Server(("127.0.0.1",0),main.Handler)
+  self.thread=threading.Thread(target=self.srv.serve_forever,daemon=True); self.thread.start()
+  self.base="http://127.0.0.1:%d"%self.srv.server_address[1]
+ def tearDown(self):
+  self.srv.shutdown(); self.srv.server_close(); self.thread.join(timeout=2); self.temp.cleanup()
+ def call(self,method,path,data=None,key=None,auth=True,nonce=None):
+  body=b"" if data is None else json.dumps(data,separators=(",",":")).encode()
+  req=urllib.request.Request(self.base+path,data=body if method=="POST" else None,method=method)
+  req.add_header("Content-Length",str(len(body))) if method=="POST" else None
+  if key: req.add_header("Idempotency-Key",key)
+  if auth:
+   ts=str(int(time.time())); n=nonce or str(uuid.uuid4())
+   canonical=f"{method}\n{path}\n{ts}\n{n}\n{hashlib.sha256(body).hexdigest()}".encode()
+   sig=self.key.sign(canonical,ec.ECDSA(hashes.SHA256()))
+   req.add_header("X-Device-ID","test-device"); req.add_header("X-Device-Timestamp",ts)
+   req.add_header("X-Device-Nonce",n); req.add_header("X-Device-Signature",base64.urlsafe_b64encode(sig).decode().rstrip("="))
+  try:
+   with urllib.request.urlopen(req,timeout=3) as r: return r.status,json.loads(r.read())
+  except urllib.error.HTTPError as e: return e.code,json.loads(e.read())
+ def create(self,key="create-key"):
+  return self.call("POST","/v1/tickets",{"note":"Wi-Fi reconnect failure","app_version":"1.2.3","device":{"model":"Pixel","pairing_token":"should-not-store"},"log_snapshot":"Authorization: Bearer supersecret\nnormal log"},key)
+ def test_create_idempotency_active_list_and_redaction(self):
+  status,a=self.create(); self.assertEqual(status,201); tid=a["ticket"]["ticket_id"]
+  status,b=self.create(); self.assertEqual(status,200); self.assertEqual(b["ticket"]["ticket_id"],tid)
+  status,items=self.call("GET","/v1/tickets?status=active")
+  self.assertEqual(status,200); self.assertEqual(items["total"],1)
+  status,detail=self.call("GET","/v1/tickets/"+tid)
+  self.assertEqual(status,200); self.assertEqual(len(detail["attempts"]),1)
+  snapshot=[m["body"] for m in detail["messages"] if m["kind"]=="diagnostic_snapshot"][0]
+  self.assertNotIn("supersecret",snapshot); self.assertIn("<redacted>",snapshot)
+  self.assertEqual(json.loads(detail["ticket"]["device_json"]),{"model":"Pixel","pairing_token":"<redacted>"})
+ def test_idempotency_key_conflict(self):
+  self.create()
+  status,_=self.call("POST","/v1/tickets",{"note":"different","app_version":"1"},"create-key")
+  self.assertEqual(status,409)
+ def test_reply_creates_message_and_attempt(self):
+  _,created=self.create(); tid=created["ticket"]["ticket_id"]
+  c=main.db(); c.execute("UPDATE tickets SET status='failed' WHERE ticket_id=?",(tid,)); c.close()
+  status,r=self.call("POST",f"/v1/tickets/{tid}/reply",{"note":"Please retry with this clue"},"retry-1")
+  self.assertEqual(status,202); self.assertEqual(r["attempt_number"],2)
+  status,d=self.call("GET","/v1/tickets/"+tid)
+  self.assertEqual(len(d["attempts"]),2); self.assertEqual(d["messages"][-1]["kind"],"reply")
+ def test_incremental_events_and_cancel_history(self):
+  _,created=self.create(); tid=created["ticket"]["ticket_id"]
+  status,ev=self.call("GET",f"/v1/tickets/{tid}/events?after=0")
+  self.assertEqual(status,200); self.assertEqual(len(ev["items"]),1)
+  status,can=self.call("POST",f"/v1/tickets/{tid}/cancel",{})
+  self.assertEqual(status,200); self.assertEqual(can["status"],"cancelled")
+  status,history=self.call("GET","/v1/tickets?status=history")
+  self.assertEqual(history["total"],1)
+  status,ev2=self.call("GET",f"/v1/tickets/{tid}/events?after={ev['items'][0]['event_id']}")
+  self.assertEqual(len(ev2["items"]),1)
+ def test_one_time_device_enrollment(self):
+  code=f"{uuid.uuid4().int % 1_000_000:06d}"
+  digest=hashlib.sha256(code.encode()).hexdigest()
+  c=main.db()
+  c.execute("INSERT INTO ticket_enrollment_codes(code_hash,label,created_at,expires_at) VALUES(?,?,?,?)",
+   (digest,"unit test",main.now(),"2099-12-31T23:59:59Z"))
+  c.close()
+  device_id=str(uuid.uuid4())
+  pem=self.key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+  payload={"device_id":device_id,"label":"unit-test-device","public_key_pem":pem,"enrollment_code":code}
+  status,result=self.call("POST","/v1/devices/enroll",payload,auth=False)
+  self.assertEqual(status,201); self.assertEqual(result["device_id"],device_id)
+  c=main.db()
+  row=c.execute("SELECT permissions_json FROM ticket_devices WHERE device_id=?",(device_id,)).fetchone()
+  c.close()
+  self.assertIsNotNone(row); self.assertIn("tickets:create",json.loads(row["permissions_json"]))
+  status,_=self.call("POST","/v1/devices/enroll",{**payload,"device_id":str(uuid.uuid4())},auth=False)
+  self.assertEqual(status,401)
+
+ def test_enrollment_rate_limit_blocks_repeated_wrong_pins(self):
+  pem=self.key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+  payload={"device_id":str(uuid.uuid4()),"label":"rate-test","public_key_pem":pem,"enrollment_code":"000000"}
+  for _ in range(8):
+   status,_=self.call("POST","/v1/devices/enroll",payload,auth=False)
+   self.assertEqual(status,401)
+  status,result=self.call("POST","/v1/devices/enroll",payload,auth=False)
+  self.assertEqual(status,429)
+  self.assertIn("10 dakika",result["error"]["message"])
+
+ def test_unauthorized_and_replay_rejected(self):
+  status,_=self.call("GET","/v1/tickets",auth=False); self.assertEqual(status,401)
+  nonce=str(uuid.uuid4())
+  status,_=self.call("GET","/v1/tickets",nonce=nonce); self.assertEqual(status,200)
+  status,_=self.call("GET","/v1/tickets",nonce=nonce); self.assertEqual(status,401)
+ def test_device_scope_is_enforced(self):
+  c=main.db(); c.execute("UPDATE ticket_devices SET permissions_json=? WHERE device_id=?",('["tickets:read"]',"test-device")); c.close()
+  self.assertEqual(self.call("GET","/v1/tickets")[0],200)
+  status,_=self.call("POST","/v1/tickets",{"note":"scope test","app_version":"1"},"scope-key")
+  self.assertEqual(status,403)
+ def test_restart_keeps_records(self):
+  _,created=self.create(); tid=created["ticket"]["ticket_id"]
+  self.srv.shutdown(); self.srv.server_close(); self.thread.join(timeout=2)
+  self.srv=main.Server(("127.0.0.1",0),main.Handler)
+  self.thread=threading.Thread(target=self.srv.serve_forever,daemon=True); self.thread.start()
+  self.base="http://127.0.0.1:%d"%self.srv.server_address[1]
+  status,d=self.call("GET","/v1/tickets/"+tid)
+  self.assertEqual(status,200); self.assertEqual(d["ticket"]["ticket_id"],tid)
+ def test_backup_restore(self):
+  self.create()
+  dest=Path(self.temp.name)/"backups"
+  b=backup.make_backup(main.DB,dest)
+  self.assertFalse(Path(str(b)+"-wal").exists()); self.assertFalse(Path(str(b)+"-shm").exists())
+  restored=Path(self.temp.name)/"restored.sqlite3"
+  backup.restore(b,restored)
+  c=__import__("sqlite3").connect(restored)
+  self.assertEqual(c.execute("select count(*) from tickets").fetchone()[0],1)
+  self.assertEqual(c.execute("pragma integrity_check").fetchone()[0],"ok"); c.close()
+ def test_health_ready_openapi(self):
+  self.assertEqual(self.call("GET","/v1/health",auth=False)[0],200)
+  self.assertEqual(self.call("GET","/v1/ready",auth=False)[0],200)
+  status,spec=self.call("GET","/openapi.json",auth=False)
+  self.assertEqual(status,200); self.assertIn("/v1/tickets/{id}/events",spec["paths"])
+
+class WorkerStreamTests(unittest.TestCase):
+ def setUp(self):
+  self.temp=tempfile.TemporaryDirectory()
+  main.DB=Path(self.temp.name)/"tickets.sqlite3"
+  main.migrate()
+  self.tid=str(uuid.uuid4()); self.aid=str(uuid.uuid4())
+  c=main.db()
+  c.execute("INSERT INTO ticket_devices(device_id,public_key_pem,label,created_at) VALUES(?,?,?,?)",
+            ("stream-test-device","test-key","stream-test",main.now()))
+  c.execute("INSERT INTO tickets(ticket_id,device_id,idempotency_key,request_hash,title,status,app_version,device_json,created_at,updated_at) VALUES(?,?,?,?,?,'running',?,'{}',?,?)",
+            (self.tid,"stream-test-device","stream-key","hash","stream test","test",main.now(),main.now()))
+  c.execute("INSERT INTO ticket_attempts(attempt_id,ticket_id,attempt_number,status,created_at) VALUES(?,?,1,'running',?)",
+            (self.aid,self.tid,main.now()))
+  c.close()
+  self.state={"records":0,"malformed":0,"events":0,"tests":[],"final_status":None,"final_summary":"","final_report_saved":False}
+ def tearDown(self):
+  self.temp.cleanup()
+
+ def test_tool_arguments_and_results_are_not_persisted(self):
+  record={"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"echo GITHUB_PAT_EXAMPLE_SUPER_SECRET","timeout":30}}]}}
+  worker.store_stream_line(json.dumps(record),self.tid,self.aid,self.state)
+  record={"type":"user","message":{"content":[{"type":"tool_result","is_error":False,"content":[{"type":"text","text":"raw tool output that must not be stored"}]}]}}
+  worker.store_stream_line(json.dumps(record),self.tid,self.aid,self.state)
+  c=main.db()
+  rows=[dict(x) for x in c.execute("SELECT type,message,payload_redacted FROM ticket_events WHERE ticket_id=?",(self.tid,))]
+  c.close()
+  joined=json.dumps(rows)
+  self.assertIn("Bash",joined)
+  self.assertNotIn("GITHUB_PAT_EXAMPLE_SUPER_SECRET",joined)
+  self.assertNotIn("raw tool output",joined)
+  payload=json.loads(rows[0]["payload_redacted"])
+  self.assertEqual(payload["input_fields"],["command","timeout"])
+  self.assertFalse(json.loads(rows[1]["payload_redacted"])["is_error"])
+
+ def test_assistant_progress_redacts_tokens(self):
+  record={"type":"assistant","message":{"content":[{"type":"text","text":"Updated module. Authorization: Bearer ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 and token=exampleSecretValue"}]}}
+  worker.store_stream_line(json.dumps(record),self.tid,self.aid,self.state)
+  c=main.db(); row=c.execute("SELECT message FROM ticket_events WHERE ticket_id=?",(self.tid,)).fetchone(); c.close()
+  self.assertNotIn("ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",row["message"])
+  self.assertNotIn("exampleSecretValue",row["message"])
+  self.assertIn("<redacted>",row["message"])
+
+ def test_final_report_and_test_claims_are_persisted_as_unverified(self):
+  report={"status":"completed","summary":"Dosya güncellendi","tests":["unit tests: passed"]}
+  text="TICKET_RESULT="+json.dumps(report,ensure_ascii=False)
+  record={"type":"assistant","message":{"content":[{"type":"text","text":text}]}}
+  worker.store_stream_line(json.dumps(record),self.tid,self.aid,self.state)
+  self.assertEqual(self.state["final_status"],"completed")
+  self.assertEqual(self.state["tests"],["unit tests: passed"])
+  c=main.db(); row=c.execute("SELECT payload_redacted FROM ticket_events WHERE ticket_id=? AND type='qoder_test_reported'",(self.tid,)).fetchone(); c.close()
+  self.assertIsNotNone(row)
+  payload=json.loads(row["payload_redacted"])
+  self.assertEqual(payload["source"],"qoder")
+  self.assertFalse(payload["verified_by_worker"])
+
+ def test_result_record_and_malformed_stream_are_bounded(self):
+  record={"type":"result","subtype":"success","is_error":False,"num_turns":2,"duration_ms":1200,"result":"FINISHED"}
+  worker.store_stream_line(json.dumps(record),self.tid,self.aid,self.state)
+  worker.store_stream_line("[not-json raw secret must be discarded]",self.tid,self.aid,self.state)
+  self.assertEqual(self.state["records"],1)
+  self.assertEqual(self.state["malformed"],1)
+  c=main.db(); rows=[dict(x) for x in c.execute("SELECT type,message,payload_redacted FROM ticket_events WHERE ticket_id=?",(self.tid,))]; c.close()
+  self.assertIn("qoder_execution_finished",[x["type"] for x in rows])
+  self.assertNotIn("raw secret",json.dumps(rows))
+
+ def test_worker_recovery_requeues_interrupted_attempt_once(self):
+  c=main.db()
+  c.execute("UPDATE tickets SET status='running' WHERE ticket_id=?",(self.tid,))
+  c.execute("UPDATE ticket_attempts SET status='running',started_at=? WHERE attempt_id=?",(main.now(),self.aid))
+  c.close()
+  worker.recover()
+  worker.recover()
+  c=main.db()
+  ticket=c.execute("SELECT status FROM tickets WHERE ticket_id=?",(self.tid,)).fetchone()[0]
+  attempt=c.execute("SELECT status FROM ticket_attempts WHERE attempt_id=?",(self.aid,)).fetchone()[0]
+  count=c.execute("SELECT count(*) FROM ticket_events WHERE ticket_id=? AND type='worker_recovered'",(self.tid,)).fetchone()[0]
+  c.close()
+  self.assertEqual(ticket,"queued"); self.assertEqual(attempt,"queued"); self.assertEqual(count,1)
+
+ def test_finish_cancelled_marks_running_ticket_and_attempt(self):
+  worker.finish_cancelled(self.tid,self.aid)
+  c=main.db()
+  ticket=c.execute("SELECT status FROM tickets WHERE ticket_id=?",(self.tid,)).fetchone()[0]
+  attempt=c.execute("SELECT status FROM ticket_attempts WHERE attempt_id=?",(self.aid,)).fetchone()[0]
+  count=c.execute("SELECT count(*) FROM ticket_events WHERE ticket_id=? AND type='qoder_cancelled'",(self.tid,)).fetchone()[0]
+  c.close()
+  self.assertEqual(ticket,"cancelled")
+  self.assertEqual(attempt,"cancelled")
+  self.assertEqual(count,1)
+
+if __name__=="__main__": unittest.main(verbosity=2)

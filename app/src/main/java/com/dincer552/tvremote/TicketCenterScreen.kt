@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,6 +16,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
@@ -193,14 +195,18 @@ fun TicketCenterScreen(
             Spacer(Modifier.height(20.dp))
             Surface(color = TcSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(8.dp)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("Tek kullanımlık kayıt kodu", fontSize = 12.sp, color = TcMuted)
+                    Text("6 haneli eşleştirme PIN'i", fontSize = 12.sp, color = TcMuted)
                     OutlinedTextField(
                         value = enrollmentCode,
-                        onValueChange = { enrollmentCode = it },
+                        onValueChange = { enrollmentCode = it.filter(Char::isDigit).take(6) },
                         singleLine = true,
+                        placeholder = { Text("000000") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
-                        textStyle = TextStyle(fontSize = 14.sp)
+                        textStyle = TextStyle(fontSize = 20.sp, letterSpacing = 4.sp)
                     )
+                    Text("PIN'i Azure Portal'da VM > Komut çalıştır bölümünden üretin. Tek kullanımlıktır.",
+                        fontSize = 11.sp, color = TcMuted, modifier = Modifier.padding(top = 6.dp))
                     if (enrollError != null) {
                         Text(enrollError!!, color = TcError, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                     }
@@ -235,7 +241,7 @@ fun TicketCenterScreen(
                                     }
                                 )
                             },
-                            enabled = !enrolling && enrollmentCode.isNotBlank()
+                            enabled = !enrolling && enrollmentCode.length == 6
                         ) {
                             if (enrolling) {
                                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)

@@ -12,6 +12,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
 
 const val TICKET_API_BASE_URL = "https://tickets.dinceryuksek.com"
@@ -32,6 +33,7 @@ class TicketApiClient(
     }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val closeStarted = AtomicBoolean(false)
 
     fun appVersion(): String = runCatching {
         @Suppress("DEPRECATION")
@@ -39,9 +41,16 @@ class TicketApiClient(
     }.getOrDefault("1.0.0")
 
     fun close() {
+        if (!closeStarted.compareAndSet(false, true)) return
         executor.shutdownNow()
-        client.dispatcher.executorService.shutdown()
-        client.connectionPool.evictAll()
+        Thread({
+            runCatching { client.dispatcher.cancelAll() }
+            runCatching { client.dispatcher.executorService.shutdown() }
+            runCatching { client.connectionPool.evictAll() }
+        }, "ticket-api-cleanup").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     fun enroll(label: String, publicKeyPem: String, enrollmentCode: String, callback: Callback<Unit>) {
@@ -203,10 +212,11 @@ class TicketApiClient(
         }.getOrNull().orEmpty()
         return when (response.code) {
             400 -> TicketApiException(detail.ifBlank { "Gönderilen bilgiler geçersiz." }, 400)
-            401, 403 -> TicketApiException("Cihaz sunucu tarafından kabul edilmedi veya yetkisi iptal edildi. Yeniden eşleştirin.", response.code)
+            401 -> TicketApiException(detail.ifBlank { "PIN yanlış, süresi dolmuş veya kullanılmış. Yeni PIN üretin." }, 401)
+            403 -> TicketApiException(detail.ifBlank { "Bu cihazın erişim yetkisi yok. Yeniden eşleştirin." }, 403)
             404 -> TicketApiException("İstenen tiket bulunamadı.", 404)
             409 -> TicketApiException(detail.ifBlank { "İşlem çakıştı. Listeyi yenileyin." }, 409)
-            429 -> TicketApiException("Çok fazla istek gönderildi. Biraz bekleyip tekrar deneyin.", 429)
+            429 -> TicketApiException(detail.ifBlank { "Çok fazla eşleştirme denemesi. 10 dakika bekleyin." }, 429)
             in 500..599 -> TicketApiException("Sunucu geçici bir hata verdi (${response.code}). Daha sonra tekrar deneyin.", response.code)
             else -> TicketApiException(detail.ifBlank { "Sunucu yanıtı: ${response.code} ${response.message}" }, response.code)
         }
