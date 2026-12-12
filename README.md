@@ -11,7 +11,7 @@ Not: Telefonun ConsumerIrManager bileşeni IR vericisidir; TV'den sinyal dinleye
 
 ## TV Kumanda AI Hata Çözüm Merkezi
 
-Android uygulamasından gönderilen hata notları ve tanılama verileri, mevcut Azure VM görev API'sine iletilir. Qoder kontrollü görev checkout'unda çalışır; değişiklikler GitHub PR ve CI sürecinden geçer.
+Android uygulamasından gönderilen hata notları ve tanılama verileri, mevcut Azure VM görev API'sine iletilir. Qoder kontrollü görev checkout'unda çalışır; ilerleme ve sonuçlar SQLite olaylarına kaydedilir. Değişiklikler GitHub PR/CI sürecinden geçer.
 
 ### Mimari
 
@@ -21,11 +21,12 @@ Android TV Kumanda
       └─ TicketApiClient
           └─ HTTPS REST + cihaz imzası
               └─ Azure VM: tv-ticket-agent API
-                  ├─ SQLite görev/veri tabanı
+                  ├─ SQLite görev/veri tabanı + olay akışı
                   ├─ Yetkili görev yöneticisi / worker
                   │   └─ Socket-activated Qoder broker
                   │       └─ tv-ticket-qoder (ayrı UID)
                   │           └─ Yalnızca göreve ait tv-apk checkout'u
+                  │               └─ stream-json → redakte olay ayrıştırıcısı
                   └─ Güvenilir GitHub yayınlayıcısı
                       └─ Branch → Pull Request → CI
                           └─ İnsan onaylı merge
@@ -41,7 +42,8 @@ Android TV Kumanda
 - **Worker / görev yöneticisi:** Kuyruktan tek seferde bir görev alır; iptal, zaman aşımı, yeniden başlatma sonrası toparlanma ve idempotency kurallarını uygular. Qoder'ı doğrudan aynı kullanıcıyla başlatmaz; yalnızca görev checkout'una ACL açıp yerel broker soketine bağlanır.
 - **Qoder broker:** `/run/tv-ticket-qoder-runner.sock` üzerinden yalnızca `tv-ticket-agent` grubundan istek alır. Task UUID ve checkout sahipliğini kontrol eder; her görev için ayrı systemd geçici birimi başlatır. Broker root servisidir ancak dar bir yetenek kümesiyle çalışır ve genel amaçlı komut çalıştırma API'si sunmaz.
 - **Qoder çalıştırıcısı:** Qoder CLI 1.1.111'i `tv-ticket-qoder` UID/GID 992/983 altında çalıştırır. Profil `/var/lib/tv-ticket-qoder` altında, yalnızca Qoder tarafından okunabilir. Her görev kendi checkout'unda çalışır. DB, API kimlik bilgileri, GitHub App anahtarı, eski profil, yedekler, imzalayıcı verileri, kullanıcı ev dizinleri, kardeş görev checkout'ları ve diğer uygulama depoları Qoder'a kapalıdır. Android SDK yalnızca salt-okunur derleme/test girdisi olarak bırakılır.
-- **GitHub yayınlayıcısı:** Yalnızca `dincer552/tv-apk` deposuna sınırlandırılmış GitHub App yetkisiyle görev branch'ini gönderir ve PR açar. GitHub kimlik bilgileri Qoder sürecine verilmez.
+- **Stream-json olay ayrıştırıcısı:** Qoder'ın JSONL akışı bellekte satır satır ayrıştırılır. Araç argümanları ve araç çıktılarının ham metni saklanmaz; yalnızca araç adı, alan adları, hata göstergesi ve güvenli özetler SQLite'a yazılır. Thinking blokları atılır; token/JWT/anahtar/authorization değerleri redakte edilir. Satır başına 256 KiB ve görev başına 120 ilerleme olayı sınırı bulunur.
+- **GitHub yayınlayıcısı:** Qoder sürecinden bağımsız, yalnızca `dincer552/tv-apk` deposuna ve gereken `contents:write` / `pull_requests:write` izinlerine sahip kısa ömürlü kurulum token'ı kullanır. Branch gönderme ve PR açma işlemi trusted worker/helper tarafından yapılır; kimlik bilgileri Qoder'a verilmez.
 - **CI ve imzalama:** PR üzerinde mevcut test/build kontrolleri çalışır. İlk aşamada merge insan onayı gerektirir. Merge sonrasında mevcut OIDC merkezi APK imzalayıcı ve release workflow'u kullanılır; ikinci bir CI/CD veya imzalama sistemi kurulmaz.
 
 ### Sabit mimari kararları
@@ -61,16 +63,17 @@ Android TV Kumanda
 Yeni kayıt
   → Kuyrukta
   → Çalışıyor
-  → Qoder ilerleme / dosya değişiklikleri / testler
+  → Qoder stream-json / ilerleme / araçlar
+  → Değişen dosyalar / diff kontrolü / test raporu / commit
   → Branch ve PR
   → CI kontrolleri
   → İnsan onayı ve merge
   → OIDC imzalı APK
-  → APK doğrulaması + release bağlantısı
+  → Paket / sürüm / imza / SHA-256 doğrulaması
   → Çözüldü
 ```
 
-Hata, iptal veya zaman aşımında görev sonucu ve redakte edilmiş hata olayı kaydedilir. Worker yeniden başlatıldığında yarım kalan görevler güvenli biçimde toparlanır; aynı isteğin tekrarı mükerrer görev oluşturmamalıdır.
+Hata, iptal veya zaman aşımında redakte edilmiş bir olay kaydedilir. Worker yeniden başlatıldığında yarım kalan görevler güvenli biçimde kuyruğa alınır; aynı isteğin tekrarı mükerrer görev oluşturmamalıdır. Qoder'ın bildirdiği testler, worker ayrıca doğrulamadıkça “Qoder tarafından bildirildi” olarak tutulur.
 
 ### API ve Android entegrasyonu
 
@@ -83,15 +86,15 @@ Hata, iptal veya zaman aşımında görev sonucu ve redakte edilmiş hata olayı
 
 ## Uygulama aşamaları ve doğrulanmış durum
 
-Güncelleme tarihi: **12 Aralık 2026**. Aşağıdaki durumlar VM'de ve GitHub'da gerçekleştirilen denetim/test sonuçlarına dayanır.
+Güncelleme tarihi: **12 Aralık 2026**. Durumlar mevcut VM, SQLite, Qoder headless ve GitHub testleriyle doğrulanmıştır.
 
 | Aşama | Durum | Doğrulama |
 |---|---|---|
 | 1. Başlangıç denetimi ve güvenli yedek | **BİTTİ** | VM, servisler, Qoder 1.1.111, workflow ve signer denetlendi; DB/config/profil yedeği alındı. |
 | 2. Qoder çalışma izolasyonu | **BİTTİ** | Ayrı UID/profil, socket broker, systemd sandbox, erişim engeli testleri ve headless model isteği geçti. |
-| 3. Worker olayları ve güvenli/makine-okunur loglar | **DEVAM EDİYOR** | Mevcut REST/SQLite worker korunuyor. Stream-JSON ayrıştırması, dosya/test olaylarının yapılandırılmış kaydı ve tüm log çıktılarında redaksiyon henüz tamamlanmadı. |
-| 4. GitHub yayınlama ve güvenli PR/CI akışı | **BEKLEMEDE** | Repo kapsamlı GitHub App kurulum kimliği/anahtarının varlığı ve izinleri doğrulanmadan otomatik yayın etkinleştirilmeyecek. |
-| 5. Android arayüzü ve uçtan uca telefon testi | **BEKLEMEDE** | Mevcut ekran/API korunuyor; bu aşamanın yeni E2E doğrulaması henüz yapılmadı. |
+| 3. Worker olayları ve güvenli/makine-okunur loglar | **BİTTİ** | Stream-json ayrıştırması, redaksiyon, dosya/test/commit olayları, canlı sentetik görev ve iptal akışı doğrulandı; 16/16 test geçti. |
+| 4. GitHub yayınlama ve güvenli PR/CI akışı | **DEVAM EDİYOR** | Depo kapsamlı kısa ömürlü token ile smoke PR açıldı. CI sonuçları, insan onaylı merge ve mevcut OIDC imzalı release doğrulaması henüz tamamlanmadı. |
+| 5. Android arayüzü ve uçtan uca telefon testi | **BEKLEMEDE** | Mevcut ekran/API korunuyor; bu aşamanın yeni E2E telefon testi henüz yapılmadı. |
 
 ### Aşama 1 — Başlangıç denetimi ve güvenli yedek: BİTTİ
 
@@ -120,15 +123,28 @@ Güncelleme tarihi: **12 Aralık 2026**. Aşağıdaki durumlar VM'de ve GitHub'd
 - Worker servisinin HOME yolu yeni profile taşındı; worker ve API servisleri, Qoder broker socket'i ve signer servisinin tamamı test sonrasında aktif kaldı.
 - Python kaynak sözdizimi ve systemd unit doğrulaması başarılı; API test takımı yeniden **10/10 geçti**.
 
+### Aşama 3 — Yapılandırılmış olaylar ve güvenli loglama: BİTTİ
+
+- Qoder 1.1.111'in `--output-format stream-json` çıktısı gerçek headless model ve araç kullanımı testlerinde doğrulandı.
+- Worker artık akışı dosyaya ham şekilde yazmaz; JSONL kayıtlarını bellekte ayrıştırır ve güvenli metadata'yı SQLite `ticket_events` tablosuna kaydeder.
+- Araç çağrıları için yalnızca araç adı ve girdi alan adları; araç sonucu için yalnızca başarı/hata göstergesi ve çıktı uzunluğu saklanır. Araç argümanları, araç çıktısı ve Qoder'ın thinking içeriği kaydedilmez.
+- Token, JWT, Bearer, parola, API anahtarı, PEM private key ve URL kimlik bilgileri redakte edilir. Başarısız worker/Qoder işlemlerinde ham stdout/stderr yerine güvenli hata türü ve kaynak konumu tutulur.
+- İlerleme, session başlangıcı/bitişi, araç başlangıcı/bitişi, final JSON raporu, Qoder'ın bildirdiği testler, değişen dosyalar, `git diff --check`, branch ve commit SHA için SQLite olayları eklendi.
+- Bir JSON satırı için 256 KiB, görev başına 120 ilerleme olayı sınırı bulunur; bozuk/aşırı uzun satırlar atılır ve yalnızca sayısal özet kaydedilir.
+- Qoder'ın bildirdiği testler `verified_by_worker=false` olarak etiketlenir; worker'ın kendi çalıştırdığı `git diff --check` ayrı olaydır.
+- İptal akışı canlı sentetik görevde doğrulandı: görev `cancelled` oldu, `qoder_cancelled` olayı yazıldı, Qoder systemd birimi durdu ve görev workspace ACL'i kaldırıldı. Worker flock kilidiyle ikinci worker örneği engellendi.
+- Canlı worker üzerinden sentetik görev; dosya oluşturma, 5 araç olayı, stream özeti, final raporu, diff kontrolü ve yerel commit ile tamamlandı. Görev `needs_user` durumunda kaldı; otomatik merge/release yapılmadı.
+- Test takımı **16/16 geçti**: 10 API testi ve 6 worker stream/redaksiyon/iptal/yeniden başlatma testi.
+- Test PR'ı: [PR #4 — PHASE3 stream-json smoke validation](https://github.com/dincer552/tv-apk/pull/4). Yalnızca `PHASE3_STREAM_JSON_SMOKE.md` adlı tek satırlık, üretim kodu olmayan dosya içerir. PR açık bırakılmıştır; merge edilmemiştir.
+- Test sonrası API, worker, Qoder broker ve merkezi APK imzalayıcısı aktif; API health/readiness ve signer OIDC kontrolleri başarılıdır.
+
 ### Doğrulama ve güvenli yayın şartları
 
-- Qoder'ın görev dışı dosyalara ve sır saklanan dizinlere erişemediğinin test edilmesi.
-- Makine tarafından okunabilir, redakte edilmiş ilerleme/sonuç olayları; iptal, timeout ve worker restart testleri.
-- GitHub App kurulumunun yalnızca `dincer552/tv-apk` için gerekli içerik ve PR izinlerine sahip olduğunun doğrulanması.
+- GitHub App helper'ı, `dincer552/tv-apk` repo ID'sine ve `contents:write` / `pull_requests:write` izinlerine kısıtlanmış kısa ömürlü token ile branch push ve PR açma testini geçti. Qoder bu kimlik bilgilerini almaz.
 - PR CI sonuçları ve insan onaylı merge.
 - Mevcut OIDC signer üzerinden imzalı APK; paket adı, sürüm, imza ve SHA-256 doğrulaması.
 - Android'den görev oluşturma, listeleme, detay ve olayları okuma uçtan uca testi.
 
-**Kalan önemli yayın engeli:** Son denetimde `/etc/tv-ticket-agent/` altındaki repo-sınırlı GitHub App kimlik dosyalarının mevcut ve yetkili olduğu doğrulanamadı. Kimlik bilgisi uydurulmayacak veya Qoder'a aktarılmayacak. Bu doğrulanana kadar otomatik branch push/PR yayınlama hazır kabul edilmez.
+**Kalan yayın aşaması:** PR #4 smoke doğrulaması için açık bırakıldı. PR CI kontrolleri, insan onaylı merge ve mevcut OIDC signer üzerinden imzalı release doğrulanmadan hiçbir görev `resolved` kabul edilmez. Kurulumun tüm erişim kapsamı ayrıca daraltılmalı; worker token'ı her çağrıda hedef depoya ve gereken minimum izinlere kısıtlanmalıdır.
 
 **Güvenlik ilkesi:** Çalışan servisi koru, önce yedekle, en az yetkiyi uygula, her aşamayı test et ve yalnızca kanıtlanan sonucu başarılı olarak raporla.
