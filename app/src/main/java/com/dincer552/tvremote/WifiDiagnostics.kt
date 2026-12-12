@@ -361,6 +361,27 @@ class WifiDiagnostics(
             .put("failureEvents", failures)
             .put("networkEvents", wifiTransitions)
             .put("privacyNote", "Pairing tokens, authorization headers, cookies, WebSocket URLs and remote-key payloads are not exported. Local network interface and route details are included to diagnose TV reachability.")
+        // Keep full aggregate summaries but bound the UTF-8 upload size. Unicode
+        // diagnostic text can occupy up to four bytes per character.
+        val maxExportBytes = 300 * 1024
+        var droppedEvents = 0
+        fun exportBytes(): ByteArray = root.toString().toByteArray(Charsets.UTF_8)
+        while (exportBytes().size > maxExportBytes) {
+            val removed = when {
+                events.length() > 0 -> { events.remove(0); droppedEvents++; true }
+                failures.length() > 0 -> { failures.remove(0); true }
+                wifiTransitions.length() > 0 -> { wifiTransitions.remove(0); true }
+                sessions.length() > 0 -> { sessions.remove(0); true }
+                else -> false
+            }
+            if (!removed) break
+        }
+        if (droppedEvents > 0 || exportBytes().size > maxExportBytes) {
+            root.getJSONObject("summary")
+                .put("truncated", true)
+                .put("uploadSizeLimited", true)
+                .put("eventsDroppedForUpload", droppedEvents)
+        }
         return root.toString(2)
     }
 

@@ -216,6 +216,7 @@ class TicketApiClient(
             403 -> TicketApiException(detail.ifBlank { "Bu cihazın erişim yetkisi yok. Yeniden eşleştirin." }, 403)
             404 -> TicketApiException("İstenen tiket bulunamadı.", 404)
             409 -> TicketApiException(detail.ifBlank { "İşlem çakıştı. Listeyi yenileyin." }, 409)
+            413 -> TicketApiException("Tanılama kaydı çok büyük. Daha kısa log özetiyle tekrar deneyin.", 413)
             429 -> TicketApiException(detail.ifBlank { "Çok fazla eşleştirme denemesi. 10 dakika bekleyin." }, 429)
             in 500..599 -> TicketApiException("Sunucu geçici bir hata verdi (${response.code}). Daha sonra tekrar deneyin.", response.code)
             else -> TicketApiException(detail.ifBlank { "Sunucu yanıtı: ${response.code} ${response.message}" }, response.code)
