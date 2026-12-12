@@ -252,6 +252,124 @@ fun TicketCenterScreen(
     }
 
     @Composable
+    fun CountChip(label: String, count: Int, color: Color) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(color))
+            Spacer(Modifier.width(4.dp))
+            Text("$label $count", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
+        }
+    }
+
+    @Composable
+    fun StatusChip(status: String) {
+        val color = Color(TicketStatus.color(status))
+        Box(modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(6.dp)).background(color)) {
+            Text(TicketStatus.label(status), fontSize = 10.sp, color = Color.White,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+        }
+    }
+
+    @Composable
+    fun TicketSection(title: String, content: @Composable () -> Unit) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(title, fontSize = 12.sp, color = TcMuted, modifier = Modifier.padding(bottom = 6.dp))
+            content()
+            Divider(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
+        }
+    }
+
+    @Composable
+    fun TicketRow(ticket: Ticket, onClick: () -> Unit) {
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(ticket.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
+                Text("Son güncelleme: ${ticket.updated_at ?: ticket.created_at ?: "-"}",
+                    fontSize = 11.sp, color = TcMuted)
+            }
+            StatusChip(ticket.status)
+        }
+        Divider(modifier = Modifier.fillMaxWidth())
+    }
+
+    @Composable
+    fun NewTicketCard() {
+        Surface(color = TcSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Yeni tiket oluştur", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    label = { Text("Açıklama (ne oldu?)") },
+                    minLines = 4,
+                    maxLines = 6,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    textStyle = TextStyle(fontSize = 13.sp)
+                )
+                Row(modifier = Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = includeLogs, onCheckedChange = { includeLogs = it })
+                    Text("Wi-Fi tanılama loglarını ekle", fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
+                }
+                Button(
+                    onClick = {
+                        val snapshot = if (includeLogs) diagnostics.exportJson(tvHost, savedTokenPresent, savedTokenRejected) else null
+                        client.createTicket(
+                            description.trim(), snapshot,
+                            callback = object : TicketApiClient.Callback<String> {
+                                override fun onSuccess(data: String) {
+                                    description = ""
+                                    screen = TcScreen.LIST
+                                    refreshLists()
+                                }
+                                override fun onFailure(error: TicketApiException) {
+                                    actionError = error.message
+                                }
+                            }
+                        )
+                    },
+                    enabled = description.isNotBlank(),
+                    modifier = Modifier.padding(top = 12.dp).fillMaxWidth()
+                ) {
+                    Text("LOG + NOTU GÖNDER")
+                }
+            }
+        }
+    }
+
+    fun doReply() {
+        val uuid = detail?.ticket?.ticket_id ?: return
+        val note = replyNote.trim().takeIf { it.isNotBlank() } ?: "Tiket yeniden başlatıldı."
+        replying = true
+        client.reply(uuid, note, callback = object : TicketApiClient.Callback<Unit> {
+            override fun onSuccess(data: Unit) {
+                replying = false
+                replyNote = ""
+                refreshDetail()
+            }
+            override fun onFailure(error: TicketApiException) {
+                replying = false
+                actionError = error.message
+            }
+        })
+    }
+
+    fun doCancel() {
+        val uuid = detail?.ticket?.ticket_id ?: return
+        client.cancel(uuid, callback = object : TicketApiClient.Callback<Unit> {
+            override fun onSuccess(data: Unit) {
+                detail = null
+                screen = TcScreen.LIST
+                refreshLists()
+            }
+            override fun onFailure(error: TicketApiException) {
+                actionError = error.message
+            }
+        })
+    }
+
+    @Composable
     fun ListScreen() {
         val activeCount = activePage?.items?.count { TicketStatus.isActive(it.status) } ?: 0
         val resolvedCount = historyPage?.items?.count { it.status == TicketStatus.RESOLVED } ?: 0
@@ -450,124 +568,6 @@ fun TicketCenterScreen(
                 }
             }
         }
-    }
-
-    @Composable
-    fun CountChip(label: String, count: Int, color: Color) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(color))
-            Spacer(Modifier.width(4.dp))
-            Text("$label $count", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
-        }
-    }
-
-    @Composable
-    fun StatusChip(status: String) {
-        val color = Color(TicketStatus.color(status))
-        Box(modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(6.dp)).background(color)) {
-            Text(TicketStatus.label(status), fontSize = 10.sp, color = Color.White,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-        }
-    }
-
-    @Composable
-    fun TicketSection(title: String, content: @Composable () -> Unit) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Text(title, fontSize = 12.sp, color = TcMuted, modifier = Modifier.padding(bottom = 6.dp))
-            content()
-            Divider(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
-        }
-    }
-
-    @Composable
-    fun TicketRow(ticket: Ticket, onClick: () -> Unit) {
-        Row(
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(ticket.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
-                Text("Son güncelleme: ${ticket.updated_at ?: ticket.created_at ?: "-"}",
-                    fontSize = 11.sp, color = TcMuted)
-            }
-            StatusChip(ticket.status)
-        }
-        Divider(modifier = Modifier.fillMaxWidth())
-    }
-
-    @Composable
-    fun NewTicketCard() {
-        Surface(color = TcSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(8.dp)) {
-            Column(Modifier.padding(16.dp)) {
-                Text("Yeni tiket oluştur", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Açıklama (ne oldu?)") },
-                    minLines = 4,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    textStyle = TextStyle(fontSize = 13.sp)
-                )
-                Row(modifier = Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = includeLogs, onCheckedChange = { includeLogs = it })
-                    Text("Wi-Fi tanılama loglarını ekle", fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
-                }
-                Button(
-                    onClick = {
-                        val snapshot = if (includeLogs) diagnostics.exportJson(tvHost, savedTokenPresent, savedTokenRejected) else null
-                        client.createTicket(
-                            description.trim(), snapshot,
-                            callback = object : TicketApiClient.Callback<String> {
-                                override fun onSuccess(data: String) {
-                                    description = ""
-                                    screen = TcScreen.LIST
-                                    refreshLists()
-                                }
-                                override fun onFailure(error: TicketApiException) {
-                                    actionError = error.message
-                                }
-                            }
-                        )
-                    },
-                    enabled = description.isNotBlank(),
-                    modifier = Modifier.padding(top = 12.dp).fillMaxWidth()
-                ) {
-                    Text("LOG + NOTU GÖNDER")
-                }
-            }
-        }
-    }
-
-    fun doReply() {
-        val uuid = detail?.ticket?.ticket_id ?: return
-        val note = replyNote.trim().takeIf { it.isNotBlank() } ?: "Tiket yeniden başlatıldı."
-        replying = true
-        client.reply(uuid, note, callback = object : TicketApiClient.Callback<Unit> {
-            override fun onSuccess(data: Unit) {
-                replying = false
-                replyNote = ""
-                refreshDetail()
-            }
-            override fun onFailure(error: TicketApiException) {
-                replying = false
-                actionError = error.message
-            }
-        })
-    }
-
-    fun doCancel() {
-        val uuid = detail?.ticket?.ticket_id ?: return
-        client.cancel(uuid, callback = object : TicketApiClient.Callback<Unit> {
-            override fun onSuccess(data: Unit) {
-                detail = null
-                screen = TcScreen.LIST
-                refreshLists()
-            }
-            override fun onFailure(error: TicketApiException) {
-                actionError = error.message
-            }
-        })
     }
 
     Column(modifier = modifier) {
