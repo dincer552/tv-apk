@@ -200,12 +200,12 @@ fun TicketCenterScreen(
                         value = enrollmentCode,
                         onValueChange = { enrollmentCode = it.filter(Char::isDigit).take(6) },
                         singleLine = true,
-                        placeholder = { Text("000000") },
+                        placeholder = { Text("_ _ _ _ _ _") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth(),
                         textStyle = TextStyle(fontSize = 20.sp, letterSpacing = 4.sp)
                     )
-                    Text("PIN'i Azure Portal'da VM > Komut çalıştır bölümünden üretin. Tek kullanımlıktır.",
+                    Text("Yeni PIN üretmek için sunucu yöneticisine başvurun. PIN tek kullanımlıktır.",
                         fontSize = 11.sp, color = TcMuted, modifier = Modifier.padding(top = 6.dp))
                     if (enrollError != null) {
                         Text(enrollError!!, color = TcError, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
