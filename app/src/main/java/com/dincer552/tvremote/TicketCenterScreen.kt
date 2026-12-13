@@ -90,7 +90,7 @@ fun TicketCenterScreen(
     val shouldEnroll = !TicketDeviceKeys.isRegistered(context)
     var screen by remember { mutableStateOf(if (shouldEnroll) TcScreen.ENROLLMENT else TcScreen.LIST) }
 
-    val appVersion by remember {
+    val appVersion = remember {
         runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName
         }.getOrNull() ?: "?"
