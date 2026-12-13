@@ -8,7 +8,7 @@ WORK_ROOT = Path("/var/lib/tv-ticket-agent/workspaces")
 QODER_CLIENT = "/opt/tv-ticket-agent/qoder_runner_client.py"
 HEARTBEAT = Path("/var/lib/tv-ticket-agent/worker.heartbeat")
 LOG_ROOT = Path("/var/log/tv-ticket-agent")
-MAX_RUNTIME = 0
+MAX_RUNTIME = 45 * 60
 STOP = False
 CURRENT = None
 
@@ -24,7 +24,7 @@ def event(tid, aid, kind, message, level="info", payload=None):
  finally: c.close()
 
 MAX_STREAM_LINE = 262_144
-MAX_STREAM_EVENTS = 2000
+MAX_STREAM_EVENTS = 120
 
 def qoder_workspace_acl(workspace, grant):
  qoder="tv-ticket-qoder"
@@ -247,7 +247,7 @@ def finish_cancelled(tid,aid):
   c.execute("COMMIT")
  finally: c.close()
 
-def set_final(tid,aid,status,summary,branch=None,sha=None,workspace=None,exit_code=None):
+def set_final(tid,aid,status,summary,branch=None,sha=None,workspace=None,exit_code=None,published_url=None,pr_number=None):
  c=db()
  try:
   c.execute("BEGIN IMMEDIATE")
@@ -259,7 +259,7 @@ def set_final(tid,aid,status,summary,branch=None,sha=None,workspace=None,exit_co
    (str(uuid.uuid4()),tid,"agent","result",safe_summary[:16000],t))
   if sha:
    c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,commit_sha,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)",
-    (str(uuid.uuid4()),tid,aid,"commit",sha,json.dumps({"branch":branch,"local_only":True,"exit_code":exit_code}),t))
+    (str(uuid.uuid4()),tid,aid,"commit",sha,json.dumps({"branch":branch,"local_only":not bool(published_url),"published_url":published_url,"pr_number":pr_number,"publication_status":"published" if published_url else "not_published","exit_code":exit_code}),t))
   add_event(c,tid,"ticket_"+status,"Qoder attempt finished with status "+status,aid,
    "warning" if status!="resolved" else "info",{"branch":branch,"commit_sha":sha,"workspace":workspace,"exit_code":exit_code})
   c.execute("COMMIT")
@@ -293,12 +293,12 @@ Rules:
 - Work only within the current repository.
 - Inspect relevant files, implement the task, and run lightweight relevant tests.
 - Do not inspect parent directories, environment variables, user home, credential files, or unrelated repositories.
-- Do not use GitHub CLI, push, create PRs, release APKs, or access signing keys/material.
+- Do not use GitHub CLI, push, or create PRs yourself. A trusted Worker publisher will push your committed changes and open the PR after your work completes.
 - Do not change signing/release workflows unless the ticket explicitly asks.
 - Do not claim tests passed unless you ran them and saw success.
 - Keep changes focused and preserve all unrelated behavior.
-- Make a local commit when you make code changes. Do not mark ticket resolved; CI/release validation is external.
-- Never reveal hidden reasoning. Return a concise Turkish user-facing summary.
+- Do not create a git commit; the trusted Worker will validate, commit, and publish your changes after Qoder exits. Do not mark ticket resolved; CI/release validation is external.
+- Do not report that GitHub access, push, or PR creation is unavailable; the trusted Worker handles publishing after your task. Report only code work and tests you actually performed. Never reveal hidden reasoning. Return a detailed Turkish user-facing summary.
 At the end output exactly one valid JSON line in this shape:
 TICKET_RESULT={{"status":"completed","summary":"short Turkish summary","tests":["test name and actual result"]}}
 Choose status completed, needs_user or blocked. Use blocked only for a genuine blocker.
@@ -447,7 +447,7 @@ User notes and diagnostics:
  if state["tests"]:
   summary+="\n\nQoder tarafından bildirilen testler (worker tarafından bağımsız doğrulanmadı):\n- "+" \n- ".join(state["tests"][:12])
  summary+="\n\nDal: "+branch+"\nCommit: "+sha
- summary+="\nGitHub PR/Actions ve imzalı release için repo kapsamlı yayın yetkisi gerekir."
+ # Publication is performed below by the trusted Worker publisher; do not emit stale permission warnings.
  try:
   import github_app
   if github_app.configured():
@@ -460,15 +460,15 @@ User notes and diagnostics:
     gh_token=None
    event(tid,aid,"github_pr_created","GitHub branch pushed and pull request created",
          payload={"url":pr_url,"number":pr_number})
-   summary+="\nGitHub PR: "+pr_url
+   summary+="\n\nGitHub yayın durumu: BAŞARILI\nPR: "+pr_url+"\nPR numarası: "+str(pr_number)+"\nNot: CI ve imzalı APK yayını ayrıca doğrulanacaktır."
   else:
-   summary+="\nGitHub App kimliği henüz yapılandırılmadı; dal yalnızca VM'de."
+   summary+="\nGitHub yayın durumu: YAPILAMADI (GitHub App yapılandırılmamış); değişiklik VM çalışma alanında korundu."
  except Exception as exc:
   event(tid,aid,"github_publish_failed","GitHub publication failed: "+type(exc).__name__,"warning",
         {"error_type":type(exc).__name__})
-  summary+="\nGitHub push/PR başarısız; dal VM'de korundu."
+  summary+="\nGitHub yayın durumu: BAŞARISIZ ("+type(exc).__name__+"); değişiklik VM çalışma alanında korundu."
  final_status="needs_user"
- set_final(tid,aid,final_status,summary,branch=branch,sha=sha,workspace=str(workspace),exit_code=rc)
+ set_final(tid,aid,final_status,summary,branch=branch,sha=sha,workspace=str(workspace),exit_code=rc,published_url=pr_url if "pr_url" in locals() else None,pr_number=pr_number if "pr_number" in locals() else None)
 
 def run():
  WORK_ROOT.mkdir(parents=True,exist_ok=True); LOG_ROOT.mkdir(parents=True,exist_ok=True)
