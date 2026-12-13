@@ -1,14 +1,15 @@
 name: TV Remote Android Build
 on:
+  # All authorized AI tools and maintainers commit directly to main.
+  # A main push is the single automatic build/sign/release trigger.
   push:
-    branches: ["main"]
-  pull_request:
     branches: ["main"]
   workflow_dispatch:
 
 concurrency:
+  # Do not cancel an in-progress release when another main commit arrives.
   group: tv-remote-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   APP_VERSION_CODE: ${{ github.run_number }}
