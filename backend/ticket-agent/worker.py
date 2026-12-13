@@ -1,5 +1,5 @@
 import fcntl, json, os, re, signal, sqlite3, subprocess, sys, time, uuid, shutil, socket, selectors, traceback
-import urllib.request, urllib.error
+import urllib.request, urllib.error, urllib.parse
 from pathlib import Path
 sys.path.insert(0, "/opt/tv-ticket-agent")
 from main import add_event, now, redact, db
@@ -266,7 +266,7 @@ def set_final(tid,aid,status,summary,branch=None,sha=None,workspace=None,exit_co
    (str(uuid.uuid4()),tid,"agent","result",safe_summary[:16000],t))
   if sha:
    c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,commit_sha,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)",
-    (str(uuid.uuid4()),tid,aid,"commit",sha,json.dumps({"branch":branch,"local_only":not bool(published_url),"published_url":published_url,"pr_number":pr_number,"publication_status":"published" if published_url else "not_published","exit_code":exit_code}),t))
+    (str(uuid.uuid4()),tid,aid,"commit",sha,json.dumps({"branch":branch,"local_only":not bool(published_url),"published_url":published_url,"pr_number":pr_number,"publication_status":"awaiting_release" if published_url else "not_published","exit_code":exit_code}),t))
   add_event(c,tid,"ticket_"+ticket_state,"Qoder attempt finished with status "+ticket_state,aid,
    "warning" if status!="resolved" else "info",{"branch":branch,"commit_sha":sha,"workspace":workspace,"exit_code":exit_code})
   c.execute("COMMIT")
@@ -509,7 +509,7 @@ def validate_store_release(catalog_data,release,minimum_version_code=1):
  if item.get("repository")!="dincer552/tv-apk" or item.get("assetName")!="tv-remote.apk":
   return None
  tag=str(release.get("tag_name") or "")
- match=re.fullmatch(r"v1\\.0\\.(\\d+)",tag)
+ match=re.fullmatch(r"v1\.0\.(\d+)",tag)
  if not match or release.get("draft") or release.get("prerelease"):
   return None
  version_code=int(match.group(1))
