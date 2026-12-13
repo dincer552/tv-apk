@@ -223,4 +223,74 @@ class WorkerStreamTests(unittest.TestCase):
   self.assertEqual(attempt,"cancelled")
   self.assertEqual(count,1)
 
+
+class ReleaseMonitorTests(unittest.TestCase):
+ def setUp(self):
+  self.temp=tempfile.TemporaryDirectory()
+  main.DB=Path(self.temp.name)/"tickets.sqlite3"
+  main.migrate()
+  self.tid=str(uuid.uuid4()); self.aid=str(uuid.uuid4())
+  c=main.db()
+  c.execute("INSERT INTO ticket_devices(device_id,public_key_pem,label,created_at) VALUES(?,?,?,?)",
+            ("release-test-device","test-key","release-test",main.now()))
+  c.execute("INSERT INTO tickets(ticket_id,device_id,idempotency_key,request_hash,title,status,app_version,device_json,created_at,updated_at) VALUES(?,?,?,?,?,'validating',?,'{}',?,?)",
+            (self.tid,"release-test-device","release-key","hash","release monitor test","1.0.157",main.now(),main.now()))
+  c.execute("INSERT INTO ticket_attempts(attempt_id,ticket_id,attempt_number,status,created_at) VALUES(?,?,1,'needs_user',?)",
+            (self.aid,self.tid,main.now()))
+  c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,commit_sha,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()),self.tid,self.aid,"commit","a"*40,
+             json.dumps({"branch":"ai/ticket-12345678-attempt-1","pr_number":22,"published_url":"https://github.com/dincer552/tv-apk/pull/22"}),
+             main.now()))
+  c.close()
+
+ def tearDown(self):
+  self.temp.cleanup()
+
+ def catalog(self):
+  return [{"id":"tv-remote","packageName":"com.dincer552.tvremote",
+           "repository":"dincer552/tv-apk","assetName":"tv-remote.apk"}]
+
+ def release(self,tag="v1.0.160",digest="a"*64):
+  return {"tag_name":tag,"draft":False,"prerelease":False,
+          "html_url":"https://github.com/dincer552/tv-apk/releases/tag/"+tag,
+          "published_at":"2026-12-13T18:00:00Z",
+          "assets":[{"name":"tv-remote.apk",
+                     "browser_download_url":"https://github.com/dincer552/tv-apk/releases/download/"+tag+"/tv-remote.apk",
+                     "digest":"sha256:"+digest}]}
+
+ def test_store_release_uses_real_catalog_repository_asset_tag_and_digest(self):
+  info=worker.validate_store_release(self.catalog(),self.release(),160)
+  self.assertIsNotNone(info)
+  self.assertEqual(info["version_code"],160)
+  self.assertEqual(info["version_name"],"1.0.160")
+  self.assertEqual(info["asset_name"],"tv-remote.apk")
+  self.assertEqual(info["sha256"],"a"*64)
+
+ def test_store_release_rejects_wrong_asset_or_mapping_or_missing_digest(self):
+  wrong=self.catalog(); wrong[0]["repository"]="someone/else"
+  self.assertIsNone(worker.validate_store_release(wrong,self.release(),160))
+  release=self.release(); release["assets"][0]["name"]="tv-remote-debug.apk"
+  self.assertIsNone(worker.validate_store_release(self.catalog(),release,160))
+  release=self.release(digest="")
+  self.assertIsNone(worker.validate_store_release(self.catalog(),release,160))
+  self.assertIsNone(worker.validate_store_release(self.catalog(),self.release("v1.0.159"),160))
+
+ def test_resolve_ticket_only_after_store_release_is_verified(self):
+  info=worker.validate_store_release(self.catalog(),self.release(),160)
+  run={"id":1234,"run_number":160,"html_url":"https://github.com/dincer552/tv-apk/actions/runs/1234"}
+  changed=worker.resolve_ticket_from_release(self.tid,self.aid,"ai/ticket-12345678-attempt-1",
+                                              "a"*40,22,run,info)
+  self.assertTrue(changed)
+  c=main.db()
+  ticket=c.execute("SELECT status FROM tickets WHERE ticket_id=?",(self.tid,)).fetchone()
+  attempt=c.execute("SELECT status FROM ticket_attempts WHERE attempt_id=?",(self.aid,)).fetchone()
+  artifact=c.execute("SELECT url,apk_sha256,metadata_json FROM ticket_artifacts WHERE ticket_id=? AND kind='release'",(self.tid,)).fetchone()
+  event=c.execute("SELECT count(*) FROM ticket_events WHERE ticket_id=? AND type='store_release_verified'",(self.tid,)).fetchone()[0]
+  c.close()
+  self.assertEqual(ticket["status"],"resolved")
+  self.assertEqual(attempt["status"],"resolved")
+  self.assertEqual(artifact["apk_sha256"],"a"*64)
+  self.assertIn("tv-remote.apk",artifact["url"])
+  self.assertEqual(event,1)
+
 if __name__=="__main__": unittest.main(verbosity=2)
