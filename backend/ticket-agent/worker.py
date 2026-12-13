@@ -461,7 +461,7 @@ User notes and diagnostics:
     gh_token=None
    event(tid,aid,"github_pr_created","GitHub branch pushed and pull request created",
          payload={"url":pr_url,"number":pr_number})
-   summary+="\n\nGitHub yayın durumu: BAŞARILI\nPR: "+pr_url+"\nPR numarası: "+str(pr_number)+"\nNot: CI ve imzalı APK yayını ayrıca doğrulanacaktır."
+   summary+="\n\nGitHub'a gönderim: BAŞARILI\nPR: "+pr_url+"\nPR numarası: "+str(pr_number)+"\nCI: Otomatik kontrol başlatıldı. Kontroller başarılı olursa değişiklik ana sürüme otomatik alınır.\nAPK yayını: Ana sürümdeki Android derleme ve merkezi imzalama akışı tamamlandıktan sonra GitHub Releases\"te yeni sürüm oluşur. Bu mesaj APK'nın yayımlandığı anlamına gelmez."
   else:
    summary+="\nGitHub yayın durumu: YAPILAMADI (GitHub App yapılandırılmamış); değişiklik VM çalışma alanında korundu."
  except Exception as exc:
