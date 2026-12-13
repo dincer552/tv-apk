@@ -8,7 +8,7 @@ on:
 
 concurrency:
   # Do not cancel an in-progress release when another main commit arrives.
-  group: tv-remote-${{ github.workflow }}-${{ github.ref }}
+  group: tv-remote-${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: false
 
 env:
