@@ -96,7 +96,7 @@ def normalize_stream_record(record):
      if isinstance(text,str) and text.strip():
       report=parse_ticket_result(text)
       if report is not None:
-       summary=safe_output_text(report.get("summary",""),900)
+       summary=safe_output_text(report.get("summary",""),12000)
        tests=report.get("tests",[])
        clean_tests=[safe_output_text(x,400) for x in tests[:12] if isinstance(x,(str,int,float))] if isinstance(tests,list) else []
        out.append({"type":"qoder_final_report","message":"Qoder final report received",
@@ -130,7 +130,7 @@ def normalize_stream_record(record):
     tests=report.get("tests",[])
     clean_tests=[safe_output_text(x,400) for x in tests[:12] if isinstance(x,(str,int,float))] if isinstance(tests,list) else []
     out.append({"type":"qoder_final_report","message":"Qoder final report received",
-                "payload":{"status":report.get("status"),"summary":safe_output_text(report.get("summary",""),900),"tests":clean_tests}})
+                "payload":{"status":report.get("status"),"summary":safe_output_text(report.get("summary",""),12000),"tests":clean_tests}})
   out.append({"type":"qoder_execution_finished",
               "message":"Qoder execution "+("reported an error" if err else "finished"),
               "level":"error" if err else "info",
@@ -252,11 +252,11 @@ def set_final(tid,aid,status,summary,branch=None,sha=None,workspace=None,exit_co
  try:
   c.execute("BEGIN IMMEDIATE")
   t=now()
-  safe_summary=safe_output_text(summary,12000)
+  safe_summary=safe_output_text(summary,16000)
   c.execute("UPDATE ticket_attempts SET status=?,ended_at=?,result=?,branch=?,commit_sha=? WHERE attempt_id=?",(status,t,safe_summary,branch,sha,aid))
   c.execute("UPDATE tickets SET status=?,updated_at=? WHERE ticket_id=?",(status,t,tid))
   c.execute("INSERT INTO ticket_messages(message_id,ticket_id,sender,kind,body,created_at) VALUES(?,?,?,?,?,?)",
-   (str(uuid.uuid4()),tid,"agent","result",safe_summary[:8000],t))
+   (str(uuid.uuid4()),tid,"agent","result",safe_summary[:16000],t))
   if sha:
    c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,commit_sha,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)",
     (str(uuid.uuid4()),tid,aid,"commit",sha,json.dumps({"branch":branch,"local_only":True,"exit_code":exit_code}),t))
@@ -443,7 +443,7 @@ User notes and diagnostics:
  event(tid,aid,"qoder_commit_created","Local commit created; GitHub publication is a separate trusted step",
        payload={"branch":branch,"commit_sha":sha,"files":files[:100],"file_count":len(files)})
  summary=safe_output_text(state.get("final_summary") or
-           "Kod değişikliği commit edildi. PR/CI ve imzalı APK doğrulaması tamamlanmadan tiket çözüldü sayılmadı.",2500)
+           "Kod değişikliği commit edildi. PR/CI ve imzalı APK doğrulaması tamamlanmadan tiket çözüldü sayılmadı.",12000)
  if state["tests"]:
   summary+="\n\nQoder tarafından bildirilen testler (worker tarafından bağımsız doğrulanmadı):\n- "+" \n- ".join(state["tests"][:12])
  summary+="\n\nDal: "+branch+"\nCommit: "+sha
