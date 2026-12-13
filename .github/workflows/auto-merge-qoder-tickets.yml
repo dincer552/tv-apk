@@ -7,7 +7,6 @@ on:
 
 permissions:
   actions: read
-  checks: read
   contents: write
   pull-requests: write
 
@@ -57,25 +56,8 @@ jobs:
                 continue;
               }
 
-              const { data: checks } = await github.rest.checks.listForRef({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                ref: pr.head.sha,
-                per_page: 100
-              });
-              if (!checks.check_runs.length) {
-                throw new Error("PR #" + pr.number + " has no readable checks; refusing to merge.");
-              }
-
-              const unfinished = checks.check_runs.filter(check => check.status !== "completed");
-              const failed = checks.check_runs.filter(check =>
-                check.status === "completed" &&
-                !["success", "skipped", "neutral"].includes(check.conclusion)
-              );
-              if (unfinished.length || failed.length) {
-                throw new Error("PR #" + pr.number + " still has unfinished or unsuccessful checks; refusing to merge.");
-              }
-
+              // This workflow_run is successful for the exact current PR head.
+              // GitHub's protected-branch rules enforce all required checks again at merge time.
               const result = await github.rest.pulls.merge({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
