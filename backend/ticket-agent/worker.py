@@ -293,6 +293,7 @@ Rules:
 - Work only within the current repository.
 - Inspect relevant files, implement the task, and run lightweight relevant tests.
 - Do not inspect parent directories, environment variables, user home, credential files, or unrelated repositories.
+- Use Glob and Grep for repository search; do not call a Find tool. Available file/terminal tools are Glob, Grep, Read, Write, Edit and Bash.
 - Do not use GitHub CLI, push, or create PRs yourself. A trusted Worker publisher will push your committed changes and open the PR after your work completes.
 - Do not change signing/release workflows unless the ticket explicitly asks.
 - Do not claim tests passed unless you ran them and saw success.
