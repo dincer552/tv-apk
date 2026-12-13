@@ -1,6 +1,7 @@
 package com.dincer552.tvremote
 
 import android.content.Context
+import android.content.pm.PackageManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -88,6 +89,12 @@ fun TicketCenterScreen(
 
     val shouldEnroll = !TicketDeviceKeys.isRegistered(context)
     var screen by remember { mutableStateOf(if (shouldEnroll) TcScreen.ENROLLMENT else TcScreen.LIST) }
+
+    val appVersion by remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull() ?: "?"
+    }
 
     fun saveCache(active: TicketPage, history: TicketPage) {
         val root = JSONObject()
@@ -474,6 +481,8 @@ fun TicketCenterScreen(
                     modifier = Modifier.clickable(onClick = onBack))
                 Spacer(Modifier.width(8.dp))
                 Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
+                Spacer(Modifier.weight(1f))
+                Text("v$appVersion", fontSize = 12.sp, color = TcMuted)
             }
             Spacer(Modifier.height(12.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
