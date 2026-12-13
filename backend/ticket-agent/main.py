@@ -130,7 +130,7 @@ def auth(h,body,required_scope):
   except sqlite3.IntegrityError: c.execute("ROLLBACK"); raise ApiError(401,"replayed_request","Nonce already used")
   bucket=int(time.time())//60
   row=c.execute("SELECT request_count FROM ticket_device_rate WHERE device_id=? AND minute_bucket=?",(did,bucket)).fetchone()
-  if row and row[0]>=20: c.execute("ROLLBACK"); raise ApiError(429,"rate_limit_exceeded","Device rate limit exceeded")
+  if row and row[0]>=120: c.execute("ROLLBACK"); raise ApiError(429,"rate_limit_exceeded","Device rate limit exceeded")
   c.execute("INSERT INTO ticket_device_rate VALUES(?,?,1) ON CONFLICT(device_id,minute_bucket) DO UPDATE SET request_count=request_count+1",(did,bucket))
   c.execute("COMMIT")
  finally: c.close()

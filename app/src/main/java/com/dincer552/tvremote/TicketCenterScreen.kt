@@ -79,6 +79,7 @@ fun TicketCenterScreen(
     var replyNote by remember { mutableStateOf("") }
     var replying by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
+    var cancellingTicketId by remember { mutableStateOf<String?>(null) }
 
     var description by remember { mutableStateOf("") }
     var includeLogs by remember { mutableStateOf(true) }
@@ -176,7 +177,7 @@ fun TicketCenterScreen(
     LaunchedEffect(screen, detail?.ticket?.ticket_id) {
         if (screen == TcScreen.DETAIL && detail?.ticket?.ticket_id != null) {
             while (true) {
-                kotlinx.coroutines.delay(5000)
+                kotlinx.coroutines.delay(15000)
                 if (!detailLoading) refreshDetail()
             }
         }
@@ -306,7 +307,23 @@ fun TicketCenterScreen(
                 Text("Son güncelleme: ${ticket.updated_at ?: ticket.created_at ?: "-"}",
                     fontSize = 11.sp, color = TcMuted)
             }
-            StatusChip(ticket.status)
+            Column(horizontalAlignment = Alignment.End) {
+                StatusChip(ticket.status)
+                if (TicketStatus.isActive(ticket.status) && ticket.status != TicketStatus.NEEDS_USER) {
+                    TextButton(onClick = {
+                        if (cancellingTicketId == null) {
+                            cancellingTicketId = ticket.ticket_id
+                            client.cancel(ticket.ticket_id, callback = object : TicketApiClient.Callback<Unit> {
+                                override fun onSuccess(data: Unit) { cancellingTicketId = null; refreshLists() }
+                                override fun onFailure(error: TicketApiException) { cancellingTicketId = null; actionError = error.message }
+                            })
+                        }
+                    }, enabled = cancellingTicketId != ticket.ticket_id) {
+                        if (cancellingTicketId == ticket.ticket_id) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                        else Text("İPTAL ET", fontSize = 10.sp, color = TcError)
+                    }
+                }
+            }
         }
         Divider(modifier = Modifier.fillMaxWidth())
     }
@@ -511,6 +528,11 @@ fun TicketCenterScreen(
                 Text(ticket.title, style = MaterialTheme.typography.titleLarge, color = TcInk)
             }
             Text("Tiket ${ticket.ticket_id}", fontSize = 12.sp, color = TcMuted)
+            if (TicketStatus.isActive(ticket.status) && ticket.status != TicketStatus.NEEDS_USER) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { doCancel() }, enabled = !detailLoading) { Text("İPTAL ET", color = TcError) }
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 StatusChip(ticket.status)
@@ -525,7 +547,7 @@ fun TicketCenterScreen(
             Spacer(Modifier.height(16.dp))
 
             TicketDetailSection("Qoder mesajları ve yanıtları") {
-                val messages = currentDetail.messages
+                val messages = currentDetail.messages.takeLast(4)
                 if (messages.isEmpty()) Text("Mesaj yok", fontSize = 12.sp, color = TcMuted)
                 else messages.forEach { msg ->
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -588,7 +610,7 @@ fun TicketCenterScreen(
             }
 
             TicketDetailSection("Olay zaman çizelgesi") {
-                val events = ticketEvents?.items ?: emptyList()
+                val events = (ticketEvents?.items ?: emptyList()).takeLast(4)
                 if (events.isEmpty()) Text("Olay yok", fontSize = 12.sp, color = TcMuted)
                 else events.forEach { ev ->
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -608,11 +630,6 @@ fun TicketCenterScreen(
 
             Spacer(Modifier.height(16.dp))
             when {
-                TicketStatus.isActive(ticket.status) && ticket.status != TicketStatus.NEEDS_USER -> {
-                    Button(onClick = { doCancel() }, modifier = Modifier.fillMaxWidth(), enabled = !detailLoading) {
-                        Text("İPTAL ET")
-                    }
-                }
                 ticket.status == TicketStatus.NEEDS_USER ||
                     ticket.status == TicketStatus.FAILED ||
                     ticket.status == TicketStatus.UNANSWERED -> {
@@ -622,7 +639,8 @@ fun TicketCenterScreen(
                             onValueChange = { replyNote = it },
                             modifier = Modifier.weight(1f),
                             label = { Text("Yeni mesaj") },
-                            singleLine = true
+                            minLines = 2,
+                            maxLines = 4
                         )
                         Button(onClick = { doReply() }, enabled = !replying) {
                             if (replying) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
