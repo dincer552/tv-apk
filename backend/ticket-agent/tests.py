@@ -239,7 +239,7 @@ class ReleaseMonitorTests(unittest.TestCase):
             (self.aid,self.tid,main.now()))
   c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,commit_sha,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)",
             (str(uuid.uuid4()),self.tid,self.aid,"commit","a"*40,
-             json.dumps({"branch":"ai/ticket-12345678-attempt-1","pr_number":22,"published_url":"https://github.com/dincer552/tv-apk/pull/22"}),
+             json.dumps({"branch":"main","publish_mode":"direct_main","published_url":"https://github.com/dincer552/tv-apk/commit/"+"a"*40}),
              main.now()))
   c.close()
 
@@ -275,11 +275,20 @@ class ReleaseMonitorTests(unittest.TestCase):
   self.assertIsNone(worker.validate_store_release(self.catalog(),release,160))
   self.assertIsNone(worker.validate_store_release(self.catalog(),self.release("v1.0.159"),160))
 
+ def test_claim_waits_until_current_main_release_is_verified(self):
+  c=main.db()
+  queued_tid=str(uuid.uuid4()); queued_aid=str(uuid.uuid4())
+  c.execute("INSERT INTO tickets(ticket_id,device_id,idempotency_key,request_hash,title,status,app_version,device_json,created_at,updated_at) VALUES(?,?,?,?,?,'queued',?,'{}',?,?)",
+            (queued_tid,"release-test-device","queued-key","queued-hash","next ticket","1.0.165",main.now(),main.now()))
+  c.execute("INSERT INTO ticket_attempts(attempt_id,ticket_id,attempt_number,status,created_at) VALUES(?,?,1,'queued',?)",
+            (queued_aid,queued_tid,main.now()))
+  c.close()
+  self.assertIsNone(worker.claim())
+
  def test_resolve_ticket_only_after_store_release_is_verified(self):
   info=worker.validate_store_release(self.catalog(),self.release(),160)
   run={"id":1234,"run_number":160,"html_url":"https://github.com/dincer552/tv-apk/actions/runs/1234"}
-  changed=worker.resolve_ticket_from_release(self.tid,self.aid,"ai/ticket-12345678-attempt-1",
-                                              "a"*40,22,run,info)
+  changed=worker.resolve_ticket_from_release(self.tid,self.aid,"main","a"*40,run,info)
   self.assertTrue(changed)
   c=main.db()
   ticket=c.execute("SELECT status FROM tickets WHERE ticket_id=?",(self.tid,)).fetchone()

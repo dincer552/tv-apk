@@ -31,3 +31,10 @@ cd /home/azureuser/tv-apk/backend/ticket-agent
 python3 -m pip install -r requirements.txt
 python3 -m unittest -v tests.py
 ```
+
+
+## Main-only Qoder publishing
+
+Qoder is given a private, isolated checkout of the current main branch. It must not create/switch branches, commit, push, or open pull requests. The trusted Worker validates the single-main checkout, creates the commit, fetches/rebases against the latest origin/main, and pushes HEAD directly to main using a GitHub App token limited to contents:write.
+
+Only one ticket may be in the validating state at a time. The next queued ticket is not started until the current main-push Android workflow has passed, the central OIDC signer has published tv-remote.apk, and My App Store's live GitHub Release lookup plus SHA-256 have been verified. The Android release workflow is triggered by pushes to main (and deliberate manual dispatch). The Qoder Worker never creates or updates pull requests.

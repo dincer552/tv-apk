@@ -26,7 +26,7 @@ def event(tid, aid, kind, message, level="info", payload=None):
 
 MAX_STREAM_LINE = 262_144
 MAX_STREAM_EVENTS = 120
-RELEASE_MONITOR_INTERVAL = 900
+RELEASE_MONITOR_INTERVAL = 30
 LAST_RELEASE_MONITOR = 0.0
 GITHUB_API = "https://api.github.com/repos/dincer552/tv-apk"
 STORE_CATALOG_URL = "https://raw.githubusercontent.com/dincer552/socialworst/main/app-catalog.json"
@@ -212,6 +212,9 @@ def claim():
  c=db()
  try:
   c.execute("BEGIN IMMEDIATE")
+  # Never start another code change while the previous main push is awaiting its signed Release.
+  if c.execute("SELECT 1 FROM tickets WHERE status='validating' LIMIT 1").fetchone():
+   c.execute("COMMIT"); return None
   row=c.execute("""SELECT t.ticket_id,t.title,t.app_version,a.attempt_id,a.attempt_number
    FROM tickets t JOIN ticket_attempts a ON a.ticket_id=t.ticket_id
    WHERE t.status='queued' AND a.status='queued'
@@ -266,7 +269,7 @@ def set_final(tid,aid,status,summary,branch=None,sha=None,workspace=None,exit_co
    (str(uuid.uuid4()),tid,"agent","result",safe_summary[:16000],t))
   if sha:
    c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,commit_sha,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)",
-    (str(uuid.uuid4()),tid,aid,"commit",sha,json.dumps({"branch":branch,"local_only":not bool(published_url),"published_url":published_url,"pr_number":pr_number,"publication_status":"awaiting_release" if published_url else "not_published","exit_code":exit_code}),t))
+    (str(uuid.uuid4()),tid,aid,"commit",sha,json.dumps({"branch":branch,"local_only":not bool(published_url),"published_url":published_url,"pr_number":pr_number,"publication_status":"awaiting_release" if published_url else "not_published","publish_mode":"direct_main" if branch=="main" and published_url else "not_published","exit_code":exit_code}),t))
   add_event(c,tid,"ticket_"+ticket_state,"Qoder attempt finished with status "+ticket_state,aid,
    "warning" if status!="resolved" else "info",{"branch":branch,"commit_sha":sha,"workspace":workspace,"exit_code":exit_code})
   c.execute("COMMIT")
@@ -275,14 +278,14 @@ def set_final(tid,aid,status,summary,branch=None,sha=None,workspace=None,exit_co
 def run_ticket(job):
  global CURRENT
  tid,aid=job["ticket_id"],job["attempt_id"]
- branch="ai/ticket-"+tid[:8]+"-attempt-"+str(job["attempt_number"])
+ branch="main"
  workspace=WORK_ROOT/aid
  if workspace.exists():
   shutil.rmtree(workspace)
  workspace.mkdir(parents=True,mode=0o750)
  event(tid,aid,"workspace_ready","Isolated tv-apk workspace is being prepared")
  try:
-  clone=subprocess.run(["git","clone","--depth","1","--single-branch","--branch","main",REPO_URL,str(workspace)],
+  clone=subprocess.run(["git","clone","--single-branch","--branch","main",REPO_URL,str(workspace)],
    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=240)
  except subprocess.TimeoutExpired:
   set_final(tid,aid,"failed","Repository clone timed out after 240 seconds.",branch=branch,workspace=str(workspace),exit_code=124); return
@@ -291,7 +294,6 @@ def run_ticket(job):
   set_final(tid,aid,"failed","tv-apk repository clone failed; raw git output was discarded.",branch=branch,workspace=str(workspace),exit_code=clone.returncode); return
  subprocess.run(["git","config","user.name","TV Ticket Qoder"],cwd=workspace,check=True,timeout=10)
  subprocess.run(["git","config","user.email","tv-ticket-qoder@users.noreply.github.com"],cwd=workspace,check=True,timeout=10)
- subprocess.run(["git","switch","-c",branch],cwd=workspace,check=True,timeout=15)
  notes=get_messages(tid)
  note_text="\n\n".join("["+m["sender"]+"/"+m["kind"]+"]\n"+m["body"] for m in notes)
  prompt=f"""You are the implementation agent for dincer552/tv-apk.
@@ -301,18 +303,18 @@ Rules:
 - Inspect relevant files, implement the task, and run lightweight relevant tests.
 - Do not inspect parent directories, environment variables, user home, credential files, or unrelated repositories.
 - Use Glob and Grep for repository search; do not call a Find tool. Available file/terminal tools are Glob, Grep, Read, Write, Edit and Bash.
-- Do not use GitHub CLI, push, or create PRs yourself. A trusted Worker publisher will push your committed changes and open the PR after your work completes.
+- Do not use GitHub CLI, git push, git commit, git checkout, git switch, git branch, or create/open PRs. You edit the isolated checkout whose current branch is main. Only the trusted Worker may commit and push directly to main after validation.
 - Do not change signing/release workflows unless the ticket explicitly asks.
-- GLOBAL RELEASE REQUIREMENT (applies to every user ticket, including short requests such as adding a button, moving a label, changing colors or showing a version): treat the user's note as a real implementation request. Complete the requested app/code change first; do not stop at advice or a plan. Then preserve compatibility with the existing release pipeline. The trusted Worker, not Qoder, commits and publishes the branch/PR. The GitHub PR CI must validate the exact head; the repository's verified Qoder-ticket automation may merge only after successful CI; the main-branch workflow must then build the new APK, sign it through the existing OIDC signer, verify package/version/signature/SHA-256 and publish a GitHub Release. Never claim the ticket is released merely because code was committed, a PR was opened, or CI passed.
-- Every app ticket's final report must explicitly state the requested change, tests actually run, and that the downstream build/sign/release/store-update steps are pending external confirmation. Do not claim the ticket is resolved before the trusted release process confirms it. Do not modify version numbers manually: the existing build workflow assigns the release version. Do not weaken branch protections, CI, signer checks or auto-merge conditions to force a release.
-- SIGNING FLOW (documented from the current .github/workflows/android-build.yml; preserve this exact existing central signer and do not create/copy keys): APP_VERSION_CODE is GitHub Actions run_number and APP_VERSION_NAME is 1.0.<run_number>. Build runs Gradle 8.11.1 with Temurin Java 17 and Android platform/build-tools 35.0.0; it executes testDebugUnitTest, assembleDebug and assembleRelease. The release package must be com.dincer552.tvremote and the debug package com.dincer552.tvremote.debug. The main-branch workflow uploads tv-remote-unsigned.apk as a short-retention artifact; PR runs validate/build but do not sign or publish. The release job runs only after validation on main (push/workflow_dispatch), with contents:write and id-token:write. It checks https://signer.dinceryuksek.com/health and requires both ok:true and oidc:true; obtains a GitHub OIDC token for audience socialworst-apk-signer; calls POST /v1/bootstrap with key_id=tv-remote and package_name=com.dincer552.tvremote; then POST /v1/sign with key_id=tv-remote and the unsigned APK. The persistent private signing key remains only in the central signer service; never download, print, copy or expose it to Qoder, Worker, repository or build runner. The returned APK is verified using Android apksigner verify --verbose and aapt badging must confirm package com.dincer552.tvremote and the expected versionCode. The current workflow publishes the signed binary as GitHub Release asset tv-remote.apk under tag/name v1.0.<run_number>, then uploads a signed artifact. Preserve this workflow unless a specific release defect is proven and tests cover the fix. Do not call bootstrap/sign endpoints manually from Qoder or use a second signer.
+- GLOBAL MAIN-ONLY RELEASE REQUIREMENT (applies to every ticket, including small UI requests): implement the user's requested code change completely. Work only in the supplied main checkout; never create, switch to, or push any feature branch, and never open or update a pull request. Do not commit. The trusted Worker commits the change and pushes it directly to main using the narrowly scoped GitHub App contents:write token. The push triggers the main-only Android workflow; CI tests and builds the app, then the existing OIDC signer signs the exact release APK, verifies package/version/signature, and publishes GitHub Release v1.0.<run_number> with asset tv-remote.apk. Do not call the signer directly or expose any credentials. One ticket must finish its main build/sign/release/store verification before the next ticket is allowed to modify main.
+- Every ticket report must state the code change and only tests actually run. Do not claim resolved after a local commit or main push. The ticket stays validating until the trusted Worker independently confirms the successful main-push workflow, OIDC signing, the exact non-draft GitHub Release asset and SHA-256, and My App Store's live discovery of that release.
+- SIGNING FLOW: APP_VERSION_CODE is GitHub Actions run_number and APP_VERSION_NAME is 1.0.<run_number>. The production release pipeline is triggered by main pushes (or deliberate workflow_dispatch); the Qoder Worker never opens or updates pull requests. The main workflow uses Gradle 8.11.1, Temurin Java 17 and Android build-tools 35.0.0, runs testDebugUnitTest plus assembleDebug/assembleRelease, and checks package com.dincer552.tvremote. It obtains a short-lived GitHub OIDC token for audience socialworst-apk-signer, confirms https://signer.dinceryuksek.com/health returns ok:true and oidc:true, confirms key profile tv-remote for com.dincer552.tvremote, then POSTs the unsigned APK to /v1/sign. The private signing key remains only on the central signer. The signed APK is checked with apksigner and aapt, then published as tv-remote.apk in Release v1.0.<run_number>. Never create a second signer, upload keys, or manually change version numbers.
 - VERIFIED MY APP STORE INTEGRATION (use the real existing flow; do not invent another API): My App Store is the Android app in repository dincer552/socialworst. Its app-catalog.json contains the TV Remote row with id=tv-remote, packageName=com.dincer552.tvremote, repository=dincer552/tv-apk and assetName=tv-remote.apk. The installed Store app's StoreCatalogManager.kt downloads https://raw.githubusercontent.com/dincer552/socialworst/main/app-catalog.json, then calls https://api.github.com/repos/dincer552/tv-apk/releases/latest; when latest is unavailable it checks /releases?per_page=5. It selects the exact tv-remote.apk asset, reads browser_download_url and the GitHub asset digest (sha256 when present), parses versionCode from the final numeric segment of tag_name (v1.0.<run_number>) and versionName from the tag. If live GitHub release lookup fails, the app falls back to its cached release and only then to the static versionCode/versionName hints in app-catalog.json. Therefore a TV Remote update is delivered by publishing a successful, non-draft GitHub Release from main with tag v1.0.<run_number> and the correctly signed tv-remote.apk asset. The Store dynamically discovers that release on catalog refresh; it does NOT need a separate VM catalog API, upload endpoint, database write, or per-release edit of app-catalog.json. Do not create any such parallel publication mechanism. Preserve repository, package, asset name, tag/version format and current app signing identity. If the GitHub Release asset is missing or incorrectly named, My App Store cannot show the update.
 - MY APP STORE DOWNLOAD / INSTALL ACCEPTANCE: the Store compares the live release versionCode against the installed package versionCode, downloads the release asset through Android DownloadManager, validates SHA-256 when the GitHub asset digest is available, then stages the APK and invokes Android's Package Installer. The final installation confirmation is controlled by Android/user permission; do not claim silent installation. Verify that a new main release exposes the expected tag, asset URL and digest through the same public GitHub API paths used by StoreCatalogManager. The app may need its refresh action/next catalog reload to display the update.
-- TICKET COMPLETION GATE: code implementation and PR CI are not a release. Do not mark a ticket resolved merely after commit, PR creation, CI success or merge. Keep it active/validating until the exact main-push Android workflow for the merge commit completes successfully, the existing OIDC signer succeeds, the expected v1.0.<run_number> release exists with a valid tv-remote.apk asset and SHA-256, and the live My App Store catalog row still maps tv-remote to dincer552/tv-apk / tv-remote.apk. If any step fails or is rate-limited, record the exact stage as pending/blocked in SQLite and never invent success.
+- TICKET COMPLETION GATE: code completion and pushing main are not a release. Keep the ticket validating until the main-push workflow for the exact pushed commit succeeds, OIDC signing succeeds, the v1.0.<run_number> Release has tv-remote.apk with a SHA-256 digest, and the existing My App Store catalog still maps tv-remote to dincer552/tv-apk / tv-remote.apk and its /releases/latest API exposes the release. If any stage fails, record the exact blocked stage and mark the ticket failed/awaiting correction; never claim a release that was not verified.
 - Do not claim tests passed unless you ran them and saw success.
 - Keep changes focused and preserve all unrelated behavior.
-- Do not create a git commit; the trusted Worker will validate, commit, and publish your changes after Qoder exits. Do not mark ticket resolved; CI/release validation is external.
-- Do not report that GitHub access, push, or PR creation is unavailable; the trusted Worker handles publishing after your task. Report only code work and tests you actually performed. Never reveal hidden reasoning. Return a detailed Turkish user-facing summary.
+- Do not create a git commit; the trusted Worker validates, commits and pushes your change directly to main after Qoder exits. Do not mark the ticket resolved; CI, signing, Release and Store validation are external.
+- Do not attempt any GitHub API call, branch creation or PR creation. The trusted Worker performs the only GitHub write: a direct commit push to main. Report only code work and tests you actually performed. Never reveal hidden reasoning. Return a detailed Turkish user-facing summary.
 At the end output exactly one valid JSON line in this shape:
 TICKET_RESULT={{"status":"completed","summary":"short Turkish summary","tests":["test name and actual result"]}}
 Choose status completed, needs_user or blocked. Use blocked only for a genuine blocker.
@@ -427,6 +429,16 @@ User notes and diagnostics:
  if state.get("final_status")=="blocked":
   set_final(tid,aid,"failed",state.get("final_summary") or "Qoder reported a blocking issue.",
             branch=branch,workspace=str(workspace),exit_code=rc); return
+ current_branch=subprocess.run(["git","branch","--show-current"],cwd=workspace,stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL,text=True,check=True,timeout=10).stdout.strip()
+ local_branches=subprocess.run(["git","for-each-ref","--format=%(refname:short)","refs/heads"],cwd=workspace,
+                               stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,check=True,timeout=10).stdout.splitlines()
+ if current_branch!="main" or local_branches!=["main"]:
+  event(tid,aid,"qoder_branch_policy_violation","Qoder workspace did not remain on the single main branch","error",
+        {"current_branch":current_branch,"local_branches":local_branches[:10]})
+  set_final(tid,aid,"failed","Qoder branch policy violation: only the supplied main checkout is allowed.",
+            branch="main",workspace=str(workspace),exit_code=1)
+  return
  check=subprocess.run(["git","diff","--check"],cwd=workspace,stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL,timeout=30)
  event(tid,aid,"worker_diff_check","Worker ran git diff --check",
@@ -452,38 +464,57 @@ User notes and diagnostics:
   event(tid,aid,"git_commit_failed","Local git commit failed","error",{"exit_code":commit.returncode})
   set_final(tid,aid,"failed","Local git commit failed; raw command output was discarded.",
             branch=branch,workspace=str(workspace),exit_code=commit.returncode); return
+ fetch=subprocess.run(["git","fetch","origin","main"],cwd=workspace,stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,timeout=180)
+ if fetch.returncode:
+  event(tid,aid,"main_fetch_failed","Worker could not refresh main before publishing","error",{"exit_code":fetch.returncode})
+  set_final(tid,aid,"failed","main güncellenemedi; değişiklik güvenli biçimde yayımlanmadı.",
+            branch="main",workspace=str(workspace),exit_code=fetch.returncode)
+  return
+ rebase=subprocess.run(["git","rebase","origin/main"],cwd=workspace,stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL,timeout=180)
+ if rebase.returncode:
+  subprocess.run(["git","rebase","--abort"],cwd=workspace,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=20)
+  event(tid,aid,"main_rebase_conflict","main advanced and task changes could not be safely rebased","error",
+        {"exit_code":rebase.returncode})
+  set_final(tid,aid,"failed","main üzerinde eşzamanlı değişiklik var; otomatik birleştirme güvenli olmadığı için yayın durduruldu.",
+            branch="main",workspace=str(workspace),exit_code=rebase.returncode)
+  return
  sha=subprocess.run(["git","rev-parse","HEAD"],cwd=workspace,stdout=subprocess.PIPE,
-                     stderr=subprocess.DEVNULL,text=True,check=True,timeout=10).stdout.strip()
- event(tid,aid,"qoder_commit_created","Local commit created; GitHub publication is a separate trusted step",
-       payload={"branch":branch,"commit_sha":sha,"files":files[:100],"file_count":len(files)})
+                    stderr=subprocess.DEVNULL,text=True,check=True,timeout=10).stdout.strip()
+ event(tid,aid,"qoder_commit_created","Trusted Worker created a commit in the main checkout",
+       payload={"branch":"main","commit_sha":sha,"files":files[:100],"file_count":len(files)})
  summary=safe_output_text(state.get("final_summary") or
-           "Kod değişikliği commit edildi. PR/CI ve imzalı APK doğrulaması tamamlanmadan tiket çözüldü sayılmadı.",12000)
+           "Kod değişikliği hazırlandı; main build, imza ve Release doğrulaması bekleniyor.",12000)
  if state["tests"]:
   summary+="\n\nQoder tarafından bildirilen testler (worker tarafından bağımsız doğrulanmadı):\n- "+" \n- ".join(state["tests"][:12])
- summary+="\n\nDal: "+branch+"\nCommit: "+sha
- # Publication is performed below by the trusted Worker publisher; do not emit stale permission warnings.
+ summary+="\n\nDal: main\nCommit: "+sha
+ published_url=None
+ main_pushed=False
  try:
   import github_app
   if github_app.configured():
    gh_token=github_app.token()
    try:
-    github_app.push(workspace,branch,gh_token)
-    pr_url,pr_number=github_app.pr(gh_token,branch,"[AI] "+safe_output_text(job["title"],160),
-      "## AI ticket\n"+tid+"\n\n"+summary+"\n\nCI ve imzalı release tamamlanmadan tiket çözüldü sayılmaz.")
+    github_app.push(workspace,"main",gh_token)
    finally:
     gh_token=None
-   event(tid,aid,"github_pr_created","GitHub branch pushed and pull request created",
-         payload={"url":pr_url,"number":pr_number})
-   summary+="\n\nGitHub'a gönderim: BAŞARILI\nPR: "+pr_url+"\nPR numarası: "+str(pr_number)+"\nCI: Otomatik kontrol başlatıldı. Kontroller başarılı olursa değişiklik ana sürüme otomatik alınır.\nAPK yayını: Ana sürümdeki Android derleme ve merkezi imzalama akışı tamamlandıktan sonra GitHub Releases\"te yeni sürüm oluşur. Bu mesaj APK'nın yayımlandığı anlamına gelmez."
+   main_pushed=True
+   published_url="https://github.com/dincer552/tv-apk/commit/"+sha
+   event(tid,aid,"github_main_pushed","Trusted Worker pushed the ticket commit directly to main",
+         payload={"branch":"main","commit_sha":sha,"url":published_url})
+   summary+="\n\nGitHub main push: BAŞARILI\nCommit: "+published_url
+   summary+="\nBuild / merkezi imza / GitHub Release / My App Store doğrulaması otomatik olarak takip ediliyor."
   else:
    summary+="\nGitHub yayın durumu: YAPILAMADI (GitHub App yapılandırılmamış); değişiklik VM çalışma alanında korundu."
  except Exception as exc:
-  event(tid,aid,"github_publish_failed","GitHub publication failed: "+type(exc).__name__,"warning",
+  event(tid,aid,"github_main_push_failed","Direct main publication failed: "+type(exc).__name__,"error",
         {"error_type":type(exc).__name__})
-  summary+="\nGitHub yayın durumu: BAŞARISIZ ("+type(exc).__name__+"); değişiklik VM çalışma alanında korundu."
+  summary+="\nGitHub main push: BAŞARISIZ ("+type(exc).__name__+"); main değiştirilmedi."
  final_status="needs_user"
- ticket_state="validating" if "pr_url" in locals() and "pr_number" in locals() else "needs_user"
- set_final(tid,aid,final_status,summary,branch=branch,sha=sha,workspace=str(workspace),exit_code=rc,published_url=pr_url if "pr_url" in locals() else None,pr_number=pr_number if "pr_number" in locals() else None,ticket_status=ticket_state)
+ ticket_state="validating" if main_pushed else "needs_user"
+ set_final(tid,aid,final_status,summary,branch="main",sha=sha,workspace=str(workspace),exit_code=rc,
+           published_url=published_url,pr_number=None,ticket_status=ticket_state)
 
 def github_json(url):
  request=urllib.request.Request(url,headers={
@@ -537,29 +568,60 @@ def validate_store_release(catalog_data,release,minimum_version_code=1):
   "published_at":str(release.get("published_at") or "")
  }
 
-def resolve_ticket_from_release(ticket_id,attempt_id,branch,commit_sha,pr_number,run,release_info):
+
+def fail_ticket_after_main_build(ticket_id,attempt_id,run):
  c=db()
  try:
   c.execute("BEGIN IMMEDIATE")
   row=c.execute("SELECT status FROM tickets WHERE ticket_id=?",(ticket_id,)).fetchone()
   attempt=c.execute("SELECT status FROM ticket_attempts WHERE attempt_id=? AND ticket_id=?",(attempt_id,ticket_id)).fetchone()
-  if not row or row["status"] not in {"needs_user","validating"} or not attempt or attempt["status"] not in {"needs_user","validating"}:
+  if not row or row["status"]!="validating" or not attempt or attempt["status"] not in {"needs_user","validating"}:
+   c.execute("ROLLBACK"); return False
+  stamp=now()
+  conclusion=str(run.get("conclusion") or "failed")
+  url=str(run.get("html_url") or "")
+  summary=("Main dalına doğrudan gönderilen commit için Android CI/build başarısız oldu. "
+           "Bu nedenle APK imzalanmadı ve yeni Release yayınlanmadı. "
+           "GitHub Actions: "+url+" (sonuç: "+conclusion+"). Ticket düzeltme gerekiyor.")
+  c.execute("UPDATE ticket_attempts SET status='failed',ended_at=?,result=? WHERE attempt_id=?",
+            (stamp,summary,attempt_id))
+  c.execute("UPDATE tickets SET status='failed',updated_at=? WHERE ticket_id=?",(stamp,ticket_id))
+  c.execute("INSERT INTO ticket_messages(message_id,ticket_id,sender,kind,body,created_at) VALUES(?,?,?,?,?,?)",
+            (str(uuid.uuid4()),ticket_id,"agent","build_failed",summary,stamp))
+  payload={"workflow_run_id":run.get("id"),"workflow_run_url":url,"conclusion":conclusion}
+  add_event(c,ticket_id,"main_build_failed","Main build failed; no APK Release was published",
+            attempt_id,"error",payload)
+  c.execute("COMMIT")
+  return True
+ except Exception:
+  if c.in_transaction: c.execute("ROLLBACK")
+  raise
+ finally:
+  c.close()
+
+def resolve_ticket_from_release(ticket_id,attempt_id,branch,commit_sha,run,release_info):
+ c=db()
+ try:
+  c.execute("BEGIN IMMEDIATE")
+  row=c.execute("SELECT status FROM tickets WHERE ticket_id=?",(ticket_id,)).fetchone()
+  attempt=c.execute("SELECT status FROM ticket_attempts WHERE attempt_id=? AND ticket_id=?",(attempt_id,ticket_id)).fetchone()
+  if not row or row["status"]!="validating" or not attempt or attempt["status"] not in {"needs_user","validating"}:
    c.execute("ROLLBACK")
    return False
   stamp=now()
-  summary=("İstenen kod değişikliği GitHub PR/CI sürecinden geçti. Main build ve merkezi OIDC imzalama başarılı. "
-           "My App Store'un gerçek kataloğu dincer552/tv-apk / tv-remote.apk eşleşmesini doğruladı; "
+  summary=("İstenen kod değişikliği doğrudan main dalına gönderildi. Main build ve merkezi OIDC imzalama başarılı. "
+           "My App Store kataloğu dincer552/tv-apk / tv-remote.apk eşleşmesini doğruladı; "
            "Store'un kullandığı GitHub Releases API'sinde "+release_info["tag"]+" sürümü ve SHA-256 bulundu. "
            "İndirme: "+release_info["download_url"]+"\nSHA-256: "+release_info["sha256"]+
            "\nGitHub Actions run: "+str(run.get("html_url") or "run #"+str(run.get("run_number")))+
-           "\nPR: #"+str(pr_number)+" ("+branch+")")
+           "\nMain commit: https://github.com/dincer552/tv-apk/commit/"+commit_sha)
   c.execute("UPDATE ticket_attempts SET status='resolved',ended_at=?,result=? WHERE attempt_id=?",
             (stamp,summary,attempt_id))
   c.execute("UPDATE tickets SET status='resolved',updated_at=? WHERE ticket_id=?",(stamp,ticket_id))
   c.execute("INSERT INTO ticket_messages(message_id,ticket_id,sender,kind,body,created_at) VALUES(?,?,?,?,?,?)",
             (str(uuid.uuid4()),ticket_id,"agent","release",summary,stamp))
   metadata={
-   "branch":branch,"commit_sha":commit_sha,"pr_number":pr_number,
+   "branch":"main","commit_sha":commit_sha,"publish_mode":"direct_main",
    "workflow_run_id":run.get("id"),"workflow_run_number":run.get("run_number"),
    "workflow_run_url":run.get("html_url"),"release_tag":release_info["tag"],
    "release_url":release_info["release_url"],"asset_name":release_info["asset_name"],
@@ -567,15 +629,15 @@ def resolve_ticket_from_release(ticket_id,attempt_id,branch,commit_sha,pr_number
    "version_code":release_info["version_code"],"version_name":release_info["version_name"],
    "store_contract_verified":True
   }
-  c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,url,apk_sha256,metadata_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
-            (str(uuid.uuid4()),ticket_id,attempt_id,"release",release_info["download_url"],
+  c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,url,commit_sha,apk_sha256,metadata_json,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()),ticket_id,attempt_id,"release",release_info["download_url"],commit_sha,
              release_info["sha256"],json.dumps(metadata,ensure_ascii=False),stamp))
   add_event(c,ticket_id,"store_release_verified",
             "My App Store release discovery and signed APK metadata were verified",
             attempt_id,"info",metadata)
   add_event(c,ticket_id,"ticket_resolved","Ticket resolved after signed Release became visible to My App Store",
             attempt_id,"info",{"version_name":release_info["version_name"],"version_code":release_info["version_code"],
-                               "sha256":release_info["sha256"],"pr_number":pr_number})
+                               "sha256":release_info["sha256"],"commit_sha":commit_sha})
   c.execute("COMMIT")
   return True
  except Exception:
@@ -585,7 +647,7 @@ def resolve_ticket_from_release(ticket_id,attempt_id,branch,commit_sha,pr_number
   c.close()
 
 def check_pending_releases():
- """Promote a ticket only after its merged commit has a successful signed main Release visible to Store."""
+ """Resolve a ticket only after its direct main push has a successful signed Release visible to My App Store."""
  global LAST_RELEASE_MONITOR
  if time.monotonic()-LAST_RELEASE_MONITOR<RELEASE_MONITOR_INTERVAL:
   return
@@ -598,7 +660,7 @@ def check_pending_releases():
    FROM tickets t
    JOIN ticket_attempts a ON a.ticket_id=t.ticket_id
    JOIN ticket_artifacts ar ON ar.attempt_id=a.attempt_id AND ar.kind='commit'
-   WHERE t.status IN ('needs_user','validating')
+   WHERE t.status='validating'
      AND a.status IN ('needs_user','validating')
    ORDER BY t.updated_at ASC LIMIT 10""")]
  finally:
@@ -609,22 +671,23 @@ def check_pending_releases():
  for row in rows:
   try:
    metadata=json.loads(row.get("metadata_json") or "{}")
-   pr_number=int(metadata.get("pr_number") or 0)
-   if not pr_number or not metadata.get("published_url"):
+   commit_sha=str(row.get("commit_sha") or "")
+   if (metadata.get("publish_mode")!="direct_main" or metadata.get("branch")!="main"
+       or row.get("branch")!="main" or not metadata.get("published_url")
+       or not re.fullmatch(r"[0-9a-f]{40}",commit_sha)):
     continue
-   pr=github_json(GITHUB_API+"/pulls/"+str(pr_number))
-   if not pr.get("merged_at") or pr.get("state")!="closed":
-    continue
-   merge_sha=str(pr.get("merge_commit_sha") or "")
-   if not re.fullmatch(r"[0-9a-f]{40}",merge_sha):
-    continue
-   query=urllib.parse.urlencode({"head_sha":merge_sha,"event":"push","per_page":10})
+   query=urllib.parse.urlencode({"head_sha":commit_sha,"event":"push","per_page":10})
    runs=github_json(GITHUB_API+"/actions/runs?"+query).get("workflow_runs",[])
-   successful=[x for x in runs if isinstance(x,dict)
+   matching=[x for x in runs if isinstance(x,dict)
       and int(x.get("workflow_id") or 0)==TV_REMOTE_WORKFLOW_ID
-      and x.get("event")=="push" and x.get("head_sha")==merge_sha
-      and x.get("status")=="completed" and x.get("conclusion")=="success"]
+      and x.get("event")=="push" and x.get("head_sha")==commit_sha]
+   matching.sort(key=lambda x:int(x.get("run_number") or 0),reverse=True)
+   successful=[x for x in matching if x.get("status")=="completed" and x.get("conclusion")=="success"]
    if not successful:
+    finished=[x for x in matching if x.get("status")=="completed"]
+    if finished:
+     if fail_ticket_after_main_build(row["ticket_id"],row["attempt_id"],finished[0]):
+      log("Ticket "+row["ticket_id"]+" failed because main build did not pass")
     continue
    run=successful[0]
    tag="v1.0."+str(int(run.get("run_number") or 0))
@@ -639,14 +702,9 @@ def check_pending_releases():
     continue
    latest=github_json(GITHUB_API+"/releases/latest")
    latest_info=validate_store_release(catalog_data,latest,release_info["version_code"])
-   if not latest_info:
+   if not latest_info or latest_info["version_code"]<release_info["version_code"]:
     continue
-   # StoreCatalogManager always asks /releases/latest first; confirm the exact release it will display.
-   # A newer main release is also acceptable because it includes this already-merged commit.
-   if latest_info["version_code"]<release_info["version_code"]:
-    continue
-   if resolve_ticket_from_release(row["ticket_id"],row["attempt_id"],row.get("branch") or "",
-                                  row.get("commit_sha") or "",pr_number,run,latest_info):
+   if resolve_ticket_from_release(row["ticket_id"],row["attempt_id"],"main",commit_sha,run,latest_info):
     log("Ticket "+row["ticket_id"]+" resolved after My App Store release "+latest_info["tag"])
   except urllib.error.HTTPError as exc:
    if exc.code in (403,429):
