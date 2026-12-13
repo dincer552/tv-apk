@@ -25,6 +25,10 @@ import org.json.JSONObject
 private const val TICKET_CACHE_PREFS = "tv_ticket_center_cache_v1"
 private const val TICKET_CACHE_KEY = "ticket_list_cache"
 
+private fun appVersionName(context: Context): String =
+    runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "-" }
+        .getOrNull() ?: "-"
+
 @Composable
 private fun TicketDetailSection(title: String, content: @Composable () -> Unit) {
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -202,6 +206,7 @@ fun TicketCenterScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
+            Text("Uygulama sürümü: ${appVersionName(context)}", fontSize = 12.sp, color = TcMuted)
             Spacer(Modifier.height(8.dp))
             Text("Cihaz eşleştirmesi", color = TcMuted, fontSize = 14.sp)
             Spacer(Modifier.height(20.dp))
@@ -473,7 +478,10 @@ fun TicketCenterScreen(
                 Text("‹", style = MaterialTheme.typography.titleLarge, color = TcAccent,
                     modifier = Modifier.clickable(onClick = onBack))
                 Spacer(Modifier.width(8.dp))
-                Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
+                Column {
+                    Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
+                    Text("Uygulama sürümü: ${appVersionName(context)}", fontSize = 12.sp, color = TcMuted)
+                }
             }
             Spacer(Modifier.height(12.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -525,7 +533,10 @@ fun TicketCenterScreen(
                 Text("‹", style = MaterialTheme.typography.titleLarge, color = TcAccent,
                     modifier = Modifier.clickable(onClick = { detail = null; screen = TcScreen.LIST }))
                 Spacer(Modifier.width(8.dp))
-                Text(ticket.title, style = MaterialTheme.typography.titleLarge, color = TcInk)
+                Column {
+                    Text(ticket.title, style = MaterialTheme.typography.titleLarge, color = TcInk)
+                    Text("Uygulama sürümü: ${appVersionName(context)}", fontSize = 12.sp, color = TcMuted)
+                }
             }
             Text("Tiket ${ticket.ticket_id}", fontSize = 12.sp, color = TcMuted)
             if (TicketStatus.isActive(ticket.status) && ticket.status != TicketStatus.NEEDS_USER) {
