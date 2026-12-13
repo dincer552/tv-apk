@@ -1,4 +1,5 @@
 import fcntl, json, os, re, signal, sqlite3, subprocess, sys, time, uuid, shutil, socket, selectors, traceback
+import urllib.request, urllib.error
 from pathlib import Path
 sys.path.insert(0, "/opt/tv-ticket-agent")
 from main import add_event, now, redact, db
@@ -25,6 +26,11 @@ def event(tid, aid, kind, message, level="info", payload=None):
 
 MAX_STREAM_LINE = 262_144
 MAX_STREAM_EVENTS = 120
+RELEASE_MONITOR_INTERVAL = 900
+LAST_RELEASE_MONITOR = 0.0
+GITHUB_API = "https://api.github.com/repos/dincer552/tv-apk"
+STORE_CATALOG_URL = "https://raw.githubusercontent.com/dincer552/socialworst/main/app-catalog.json"
+TV_REMOTE_WORKFLOW_ID = 429289777
 
 def qoder_workspace_acl(workspace, grant):
  qoder="tv-ticket-qoder"
@@ -247,20 +253,21 @@ def finish_cancelled(tid,aid):
   c.execute("COMMIT")
  finally: c.close()
 
-def set_final(tid,aid,status,summary,branch=None,sha=None,workspace=None,exit_code=None,published_url=None,pr_number=None):
+def set_final(tid,aid,status,summary,branch=None,sha=None,workspace=None,exit_code=None,published_url=None,pr_number=None,ticket_status=None):
  c=db()
  try:
   c.execute("BEGIN IMMEDIATE")
   t=now()
   safe_summary=safe_output_text(summary,16000)
   c.execute("UPDATE ticket_attempts SET status=?,ended_at=?,result=?,branch=?,commit_sha=? WHERE attempt_id=?",(status,t,safe_summary,branch,sha,aid))
-  c.execute("UPDATE tickets SET status=?,updated_at=? WHERE ticket_id=?",(status,t,tid))
+  ticket_state=ticket_status or status
+  c.execute("UPDATE tickets SET status=?,updated_at=? WHERE ticket_id=?",(ticket_state,t,tid))
   c.execute("INSERT INTO ticket_messages(message_id,ticket_id,sender,kind,body,created_at) VALUES(?,?,?,?,?,?)",
    (str(uuid.uuid4()),tid,"agent","result",safe_summary[:16000],t))
   if sha:
    c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,commit_sha,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)",
     (str(uuid.uuid4()),tid,aid,"commit",sha,json.dumps({"branch":branch,"local_only":not bool(published_url),"published_url":published_url,"pr_number":pr_number,"publication_status":"published" if published_url else "not_published","exit_code":exit_code}),t))
-  add_event(c,tid,"ticket_"+status,"Qoder attempt finished with status "+status,aid,
+  add_event(c,tid,"ticket_"+ticket_state,"Qoder attempt finished with status "+ticket_state,aid,
    "warning" if status!="resolved" else "info",{"branch":branch,"commit_sha":sha,"workspace":workspace,"exit_code":exit_code})
   c.execute("COMMIT")
  finally: c.close()
@@ -475,7 +482,180 @@ User notes and diagnostics:
         {"error_type":type(exc).__name__})
   summary+="\nGitHub yayın durumu: BAŞARISIZ ("+type(exc).__name__+"); değişiklik VM çalışma alanında korundu."
  final_status="needs_user"
- set_final(tid,aid,final_status,summary,branch=branch,sha=sha,workspace=str(workspace),exit_code=rc,published_url=pr_url if "pr_url" in locals() else None,pr_number=pr_number if "pr_number" in locals() else None)
+ ticket_state="validating" if "pr_url" in locals() and "pr_number" in locals() else "needs_user"
+ set_final(tid,aid,final_status,summary,branch=branch,sha=sha,workspace=str(workspace),exit_code=rc,published_url=pr_url if "pr_url" in locals() else None,pr_number=pr_number if "pr_number" in locals() else None,ticket_status=ticket_state)
+
+def github_json(url):
+ request=urllib.request.Request(url,headers={
+  "Accept":"application/vnd.github+json",
+  "User-Agent":"tv-ticket-release-monitor/1.0",
+  "X-GitHub-Api-Version":"2022-11-28"
+ })
+ with urllib.request.urlopen(request,timeout=15) as response:
+  raw=response.read(2_000_000)
+ if len(raw)>=2_000_000:
+  raise ValueError("github_response_too_large")
+ return json.loads(raw.decode("utf-8"))
+
+def validate_store_release(catalog_data,release,minimum_version_code=1):
+ """Validate the actual My App Store catalog mapping and Release asset contract."""
+ if not isinstance(catalog_data,list) or not isinstance(release,dict):
+  return None
+ item=next((x for x in catalog_data if isinstance(x,dict) and x.get("id")=="tv-remote"),None)
+ if not item:
+  return None
+ if item.get("packageName")!="com.dincer552.tvremote":
+  return None
+ if item.get("repository")!="dincer552/tv-apk" or item.get("assetName")!="tv-remote.apk":
+  return None
+ tag=str(release.get("tag_name") or "")
+ match=re.fullmatch(r"v1\\.0\\.(\\d+)",tag)
+ if not match or release.get("draft") or release.get("prerelease"):
+  return None
+ version_code=int(match.group(1))
+ if version_code<int(minimum_version_code):
+  return None
+ assets=release.get("assets")
+ if not isinstance(assets,list):
+  return None
+ asset=next((x for x in assets if isinstance(x,dict) and x.get("name")=="tv-remote.apk"),None)
+ if not asset:
+  return None
+ url=str(asset.get("browser_download_url") or "")
+ digest=str(asset.get("digest") or "")
+ digest=digest.removeprefix("sha256:").lower()
+ if not url.startswith("https://") or not re.fullmatch(r"[0-9a-f]{64}",digest):
+  return None
+ return {
+  "tag":tag,
+  "version_code":version_code,
+  "version_name":tag.removeprefix("v"),
+  "asset_name":"tv-remote.apk",
+  "download_url":url,
+  "sha256":digest,
+  "release_url":str(release.get("html_url") or ""),
+  "published_at":str(release.get("published_at") or "")
+ }
+
+def resolve_ticket_from_release(ticket_id,attempt_id,branch,commit_sha,pr_number,run,release_info):
+ c=db()
+ try:
+  c.execute("BEGIN IMMEDIATE")
+  row=c.execute("SELECT status FROM tickets WHERE ticket_id=?",(ticket_id,)).fetchone()
+  attempt=c.execute("SELECT status FROM ticket_attempts WHERE attempt_id=? AND ticket_id=?",(attempt_id,ticket_id)).fetchone()
+  if not row or row["status"] not in {"needs_user","validating"} or not attempt or attempt["status"] not in {"needs_user","validating"}:
+   c.execute("ROLLBACK")
+   return False
+  stamp=now()
+  summary=("İstenen kod değişikliği GitHub PR/CI sürecinden geçti. Main build ve merkezi OIDC imzalama başarılı. "
+           "My App Store'un gerçek kataloğu dincer552/tv-apk / tv-remote.apk eşleşmesini doğruladı; "
+           "Store'un kullandığı GitHub Releases API'sinde "+release_info["tag"]+" sürümü ve SHA-256 bulundu. "
+           "İndirme: "+release_info["download_url"]+"\nSHA-256: "+release_info["sha256"]+
+           "\nGitHub Actions run: "+str(run.get("html_url") or "run #"+str(run.get("run_number")))+
+           "\nPR: #"+str(pr_number)+" ("+branch+")")
+  c.execute("UPDATE ticket_attempts SET status='resolved',ended_at=?,result=? WHERE attempt_id=?",
+            (stamp,summary,attempt_id))
+  c.execute("UPDATE tickets SET status='resolved',updated_at=? WHERE ticket_id=?",(stamp,ticket_id))
+  c.execute("INSERT INTO ticket_messages(message_id,ticket_id,sender,kind,body,created_at) VALUES(?,?,?,?,?,?)",
+            (str(uuid.uuid4()),ticket_id,"agent","release",summary,stamp))
+  metadata={
+   "branch":branch,"commit_sha":commit_sha,"pr_number":pr_number,
+   "workflow_run_id":run.get("id"),"workflow_run_number":run.get("run_number"),
+   "workflow_run_url":run.get("html_url"),"release_tag":release_info["tag"],
+   "release_url":release_info["release_url"],"asset_name":release_info["asset_name"],
+   "download_url":release_info["download_url"],"sha256":release_info["sha256"],
+   "version_code":release_info["version_code"],"version_name":release_info["version_name"],
+   "store_contract_verified":True
+  }
+  c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,url,apk_sha256,metadata_json,created_at) VALUES(?,?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()),ticket_id,attempt_id,"release",release_info["download_url"],
+             release_info["sha256"],json.dumps(metadata,ensure_ascii=False),stamp))
+  add_event(c,ticket_id,"store_release_verified",
+            "My App Store release discovery and signed APK metadata were verified",
+            attempt_id,"info",metadata)
+  add_event(c,ticket_id,"ticket_resolved","Ticket resolved after signed Release became visible to My App Store",
+            attempt_id,"info",{"version_name":release_info["version_name"],"version_code":release_info["version_code"],
+                               "sha256":release_info["sha256"],"pr_number":pr_number})
+  c.execute("COMMIT")
+  return True
+ except Exception:
+  if c.in_transaction: c.execute("ROLLBACK")
+  raise
+ finally:
+  c.close()
+
+def check_pending_releases():
+ """Promote a ticket only after its merged commit has a successful signed main Release visible to Store."""
+ global LAST_RELEASE_MONITOR
+ if time.monotonic()-LAST_RELEASE_MONITOR<RELEASE_MONITOR_INTERVAL:
+  return
+ LAST_RELEASE_MONITOR=time.monotonic()
+ c=db()
+ try:
+  rows=[dict(x) for x in c.execute("""SELECT t.ticket_id,t.title,t.app_version,t.status,
+       a.attempt_id,a.attempt_number,a.status AS attempt_status,a.branch,a.commit_sha,
+       ar.metadata_json
+   FROM tickets t
+   JOIN ticket_attempts a ON a.ticket_id=t.ticket_id
+   JOIN ticket_artifacts ar ON ar.attempt_id=a.attempt_id AND ar.kind='commit'
+   WHERE t.status IN ('needs_user','validating')
+     AND a.status IN ('needs_user','validating')
+   ORDER BY t.updated_at ASC LIMIT 10""")]
+ finally:
+  c.close()
+ if not rows:
+  return
+ catalog_data=None
+ for row in rows:
+  try:
+   metadata=json.loads(row.get("metadata_json") or "{}")
+   pr_number=int(metadata.get("pr_number") or 0)
+   if not pr_number or not metadata.get("published_url"):
+    continue
+   pr=github_json(GITHUB_API+"/pulls/"+str(pr_number))
+   if not pr.get("merged_at") or pr.get("state")!="closed":
+    continue
+   merge_sha=str(pr.get("merge_commit_sha") or "")
+   if not re.fullmatch(r"[0-9a-f]{40}",merge_sha):
+    continue
+   query=urllib.parse.urlencode({"head_sha":merge_sha,"event":"push","per_page":10})
+   runs=github_json(GITHUB_API+"/actions/runs?"+query).get("workflow_runs",[])
+   successful=[x for x in runs if isinstance(x,dict)
+      and int(x.get("workflow_id") or 0)==TV_REMOTE_WORKFLOW_ID
+      and x.get("event")=="push" and x.get("head_sha")==merge_sha
+      and x.get("status")=="completed" and x.get("conclusion")=="success"]
+   if not successful:
+    continue
+   run=successful[0]
+   tag="v1.0."+str(int(run.get("run_number") or 0))
+   if tag=="v1.0.0":
+    continue
+   release=github_json(GITHUB_API+"/releases/tags/"+tag)
+   if catalog_data is None:
+    with urllib.request.urlopen(urllib.request.Request(STORE_CATALOG_URL,headers={"User-Agent":"tv-ticket-release-monitor/1.0"}),timeout=15) as response:
+     catalog_data=json.loads(response.read(500_000).decode("utf-8"))
+   release_info=validate_store_release(catalog_data,release,int(run.get("run_number") or 1))
+   if not release_info or release_info["tag"]!=tag:
+    continue
+   latest=github_json(GITHUB_API+"/releases/latest")
+   latest_info=validate_store_release(catalog_data,latest,release_info["version_code"])
+   if not latest_info:
+    continue
+   # StoreCatalogManager always asks /releases/latest first; confirm the exact release it will display.
+   # A newer main release is also acceptable because it includes this already-merged commit.
+   if latest_info["version_code"]<release_info["version_code"]:
+    continue
+   if resolve_ticket_from_release(row["ticket_id"],row["attempt_id"],row.get("branch") or "",
+                                  row.get("commit_sha") or "",pr_number,run,latest_info):
+    log("Ticket "+row["ticket_id"]+" resolved after My App Store release "+latest_info["tag"])
+  except urllib.error.HTTPError as exc:
+   if exc.code in (403,429):
+    log("My App Store release monitor paused by GitHub rate limit (HTTP "+str(exc.code)+")")
+    return
+   log("Release monitor deferred ticket "+row["ticket_id"]+" (GitHub HTTP "+str(exc.code)+")")
+  except (OSError,ValueError,KeyError,TypeError,sqlite3.Error) as exc:
+   log("Release monitor deferred ticket "+row["ticket_id"]+" ("+type(exc).__name__+")")
+
 
 def run():
  WORK_ROOT.mkdir(parents=True,exist_ok=True); LOG_ROOT.mkdir(parents=True,exist_ok=True)
@@ -484,6 +664,8 @@ def run():
   recover()
   while not STOP:
    HEARTBEAT.touch()
+   try: check_pending_releases()
+   except Exception as exc: log("Release monitor error: "+type(exc).__name__)
    job=claim()
    if job:
     log("Starting ticket "+job["ticket_id"])
