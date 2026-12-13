@@ -274,7 +274,7 @@ fun TicketCenterScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(color))
             Spacer(Modifier.width(4.dp))
-            Text("$label $count", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
+            Text("$label $count", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = color)
         }
     }
 
