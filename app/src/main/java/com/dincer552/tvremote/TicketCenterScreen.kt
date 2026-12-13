@@ -86,6 +86,11 @@ fun TicketCenterScreen(
     var ticketSubmitMessage by remember { mutableStateOf<String?>(null) }
 
     val shouldEnroll = !TicketDeviceKeys.isRegistered(context)
+    val appVersion by remember {
+        runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull ?: "1.0.0"
+    }
     var screen by remember { mutableStateOf(if (shouldEnroll) TcScreen.ENROLLMENT else TcScreen.LIST) }
 
     fun saveCache(active: TicketPage, history: TicketPage) {
@@ -201,6 +206,7 @@ fun TicketCenterScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
+            Text("Uygulama sürümü: $appVersion", fontSize = 11.sp, color = TcMuted)
             Spacer(Modifier.height(8.dp))
             Text("Cihaz eşleştirmesi", color = TcMuted, fontSize = 14.sp)
             Spacer(Modifier.height(20.dp))
@@ -458,6 +464,7 @@ fun TicketCenterScreen(
                 Spacer(Modifier.width(8.dp))
                 Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
             }
+            Text("Uygulama sürümü: $appVersion", fontSize = 11.sp, color = TcMuted)
             Spacer(Modifier.height(12.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 CountChip("Aktif", activeCount, TcAccent)
