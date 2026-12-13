@@ -8,7 +8,7 @@ WORK_ROOT = Path("/var/lib/tv-ticket-agent/workspaces")
 QODER_CLIENT = "/opt/tv-ticket-agent/qoder_runner_client.py"
 HEARTBEAT = Path("/var/lib/tv-ticket-agent/worker.heartbeat")
 LOG_ROOT = Path("/var/log/tv-ticket-agent")
-MAX_RUNTIME = 45 * 60
+MAX_RUNTIME = 0
 STOP = False
 CURRENT = None
 
@@ -24,7 +24,7 @@ def event(tid, aid, kind, message, level="info", payload=None):
  finally: c.close()
 
 MAX_STREAM_LINE = 262_144
-MAX_STREAM_EVENTS = 120
+MAX_STREAM_EVENTS = 2000
 
 def qoder_workspace_acl(workspace, grant):
  qoder="tv-ticket-qoder"
@@ -343,7 +343,7 @@ User notes and diagnostics:
      except subprocess.TimeoutExpired: pass
     finish_cancelled(tid,aid)
     return
-   if time.monotonic()-started>MAX_RUNTIME:
+   if MAX_RUNTIME and time.monotonic()-started>MAX_RUNTIME:
     try: os.killpg(proc.pid,signal.SIGTERM)
     except ProcessLookupError: pass
     try: proc.wait(timeout=10)
