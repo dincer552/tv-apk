@@ -346,7 +346,7 @@ fun TicketCenterScreen(
             color = color.copy(alpha = 0.13f),
             shape = RoundedCornerShape(14.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, color.copy(alpha = 0.55f)),
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(label, fontSize = 12.sp, color = color, fontWeight = FontWeight.SemiBold)
@@ -589,15 +589,14 @@ fun TicketCenterScreen(
                                 screen = TcScreen.ENROLLMENT
                             }
                         })
-                    }) { Text("⏻
-Bağlantıyı Kes", fontSize = 10.sp, color = TcAccent) }
+                    }) { Text("⏻\nBağlantıyı Kes", fontSize = 10.sp, color = TcAccent) }
                 }
             }
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CountChip("Aktif", activeCount, TcBlue)
-                CountChip("Çözüldü", resolvedCount, TcGreen)
-                CountChip("Cevapsız", unansweredCount, TcError)
+                Box(Modifier.weight(1f)) { CountChip("Aktif", activeCount, TcBlue) }
+                Box(Modifier.weight(1f)) { CountChip("Çözüldü", resolvedCount, TcGreen) }
+                Box(Modifier.weight(1f)) { CountChip("Cevapsız", unansweredCount, TcError) }
             }
             Spacer(Modifier.height(16.dp))
             NewTicketCard()
