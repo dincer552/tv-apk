@@ -25,6 +25,12 @@ data class DeviceApprovalLink(
     val expiresAt: String?
 )
 
+data class AiGatewaySession(
+    val accessToken: String,
+    val expiresAt: String,
+    val expiresInSeconds: Long
+)
+
 class TicketApiClient(
     private val context: Context,
     private val onTrace: (String, String, String, org.json.JSONObject) -> Unit = { _, _, _, _ -> },
@@ -62,6 +68,45 @@ class TicketApiClient(
             isDaemon = true
             start()
         }
+    }
+
+    fun authenticateAi(password: String, callback: Callback<AiGatewaySession>) {
+        val body = org.json.JSONObject()
+            .put("password", password)
+            .put("device_id", TicketDeviceKeys.deviceId(context))
+            .put("label", "TV Kumanda · " + android.os.Build.MODEL)
+            .put("public_key_pem", TicketDeviceKeys.publicKeyPem(context))
+            .toString().toByteArray(Charsets.UTF_8)
+        call(
+            "POST", "/v1/ai/auth", body, signed = false,
+            onResponse = { response ->
+                if (response.code != 200) {
+                    callback.onFailure(httpError(response))
+                } else {
+                    val json = runCatching { org.json.JSONObject(response.body) }.getOrNull()
+                    val token = json?.optString("access_token")?.takeIf { it.length in 40..200 }
+                    val expires = json?.optString("expires_at")?.takeIf { it.isNotBlank() }
+                    if (token == null || expires == null) {
+                        callback.onFailure(TicketApiException("VM geçerli AI oturumu döndürmedi.", response.code))
+                    } else {
+                        callback.onSuccess(AiGatewaySession(token, expires, json.optLong("expires_in", 0)))
+                    }
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun logoutAi(callback: Callback<Unit>) {
+        call("POST", "/v1/ai/logout", "{}".toByteArray(Charsets.UTF_8),
+            onResponse = { response ->
+                if (response.code == 200) {
+                    TicketDeviceKeys.clearAccessToken(context)
+                    callback.onSuccess(Unit)
+                } else callback.onFailure(httpError(response))
+            },
+            onFailure = callback::onFailure
+        )
     }
 
     fun createDeviceLink(
@@ -255,7 +300,10 @@ class TicketApiClient(
                 if (body.isNotEmpty()) builder.header("Content-Type", "application/json; charset=utf-8")
                 if (signed) {
                     val deviceId = TicketDeviceKeys.registeredDeviceId(context)
-                        ?: throw TicketApiException("Cihaz henüz eşleştirilmedi. Tek kullanımlık kodla eşleştirin.")
+                        ?: throw TicketApiException("AI bağlantısı etkin değil. AI erişim parolanızla bağlanın.")
+                    val accessToken = TicketDeviceKeys.accessToken(context)
+                        ?: throw TicketApiException("AI oturumu bulunamadı. Yeniden bağlanın.")
+                    builder.header("Authorization", "Bearer " + accessToken)
                     TicketSigner.headers(context, deviceId, method, pathAndQuery, body)
                         .forEach { (name, value) -> builder.header(name, value) }
                 }
@@ -276,7 +324,7 @@ class TicketApiClient(
                             .put("durationMs", elapsedMs)
                             .put("responseBytes", responseBody.toByteArray(Charsets.UTF_8).size))
                     val copy = TicketHttpResponse(response.code, response.message, responseBody)
-                    if (copy.code == 401 || copy.code == 403) TicketDeviceKeys.markUnregistered(context)
+                    if (signed && (copy.code == 401 || copy.code == 403)) TicketDeviceKeys.markUnregistered(context)
                     mainHandler.post { onResponse(copy) }
                 }
             } catch (error: Exception) {
@@ -302,8 +350,8 @@ class TicketApiClient(
         }.getOrNull().orEmpty()
         return when (response.code) {
             400 -> TicketApiException(detail.ifBlank { "Gönderilen bilgiler geçersiz." }, 400)
-            401 -> TicketApiException(detail.ifBlank { "Cihaz veya web hesabı yetkilendirilemedi. Hesap sayfasındaki onay durumunu kontrol edin." }, 401)
-            403 -> TicketApiException(detail.ifBlank { "Bu cihazın erişim yetkisi yok. Yeniden eşleştirin." }, 403)
+            401 -> TicketApiException(detail.ifBlank { "AI oturumu geçersiz veya süresi dolmuş. AI erişim parolanızla yeniden bağlanın." }, 401)
+            403 -> TicketApiException(detail.ifBlank { "Bu cihazın AI erişim yetkisi yok." }, 403)
             404 -> TicketApiException("İstenen tiket bulunamadı.", 404)
             409 -> TicketApiException(detail.ifBlank { "İşlem çakıştı. Listeyi yenileyin." }, 409)
             413 -> TicketApiException("Tanılama kaydı çok büyük. Daha kısa log özetiyle tekrar deneyin.", 413)

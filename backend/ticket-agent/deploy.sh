@@ -20,6 +20,9 @@ install -d -o root -g root -m 0700 "$BACKUP"
 for name in main.py device_admin.py worker.py qoder_runner.py github_app.py portal_auth.py; do
   cp -a "$TARGET/$name" "$BACKUP/$name"
 done
+if [[ -f "$TARGET/ai_gateway.py" ]]; then
+  cp -a "$TARGET/ai_gateway.py" "$BACKUP/ai_gateway.py"
+fi
 cp -a "$TARGET/migrations" "$BACKUP/migrations"
 
 rollback() {
@@ -27,6 +30,11 @@ rollback() {
   for name in main.py device_admin.py worker.py qoder_runner.py github_app.py portal_auth.py; do
     cp -a "$BACKUP/$name" "$TARGET/$name"
   done
+  if [[ -f "$BACKUP/ai_gateway.py" ]]; then
+    cp -a "$BACKUP/ai_gateway.py" "$TARGET/ai_gateway.py"
+  else
+    rm -f "$TARGET/ai_gateway.py"
+  fi
   cp -a "$BACKUP/migrations" "$TARGET/migrations"
   systemctl restart tv-ticket-qoder-runner.service || true
   systemctl restart tv-ticket-agent.service || true
@@ -37,17 +45,22 @@ trap rollback ERR
 install -o root -g root -m 0644 "$SOURCE_DIR/main.py" "$TARGET/main.py.new"
 install -o root -g root -m 0644 "$SOURCE_DIR/device_admin.py" "$TARGET/device_admin.py.new"
 install -o root -g tv-ticket-agent -m 0640 "$SOURCE_DIR/portal_auth.py" "$TARGET/portal_auth.py.new"
+install -o root -g tv-ticket-agent -m 0640 "$SOURCE_DIR/ai_gateway.py" "$TARGET/ai_gateway.py.new"
+install -d -o root -g tv-ticket-agent -m 0750 /etc/tv-ticket-agent
+install -o root -g root -m 0755 "$SOURCE_DIR/tv-ai-gateway-password" /usr/local/sbin/tv-ai-gateway-password
 install -o root -g tv-ticket-agent -m 0640 "$SOURCE_DIR/worker.py" "$TARGET/worker.py.new"
 install -o root -g tv-ticket-agent -m 0640 "$SOURCE_DIR/github_app.py" "$TARGET/github_app.py.new"
 install -o root -g tv-ticket-agent -m 0640 "$SOURCE_DIR/qoder_runner.py" "$TARGET/qoder_runner.py.new"
 install -o root -g root -m 0644 "$SOURCE_DIR/migrations/004_enrollment_rate_limit.sql" "$TARGET/migrations/004_enrollment_rate_limit.sql"
 install -o root -g root -m 0644 "$SOURCE_DIR/migrations/005_portal_accounts.sql" "$TARGET/migrations/005_portal_accounts.sql"
 install -o root -g root -m 0644 "$SOURCE_DIR/migrations/006_password_reset_tokens.sql" "$TARGET/migrations/006_password_reset_tokens.sql"
+install -o root -g root -m 0644 "$SOURCE_DIR/migrations/007_ai_gateway_sessions.sql" "$TARGET/migrations/007_ai_gateway_sessions.sql"
 
-/usr/bin/python3 -m py_compile "$TARGET/main.py.new" "$TARGET/device_admin.py.new" "$TARGET/worker.py.new" "$TARGET/qoder_runner.py.new" "$TARGET/github_app.py.new" "$TARGET/portal_auth.py.new"
+PYTHONPYCACHEPREFIX=/tmp/tv-ticket-pycache /usr/bin/python3 -m py_compile "$TARGET/main.py.new" "$TARGET/device_admin.py.new" "$TARGET/worker.py.new" "$TARGET/qoder_runner.py.new" "$TARGET/github_app.py.new" "$TARGET/portal_auth.py.new" "$TARGET/ai_gateway.py.new"
 mv "$TARGET/main.py.new" "$TARGET/main.py"
 mv "$TARGET/device_admin.py.new" "$TARGET/device_admin.py"
 mv "$TARGET/portal_auth.py.new" "$TARGET/portal_auth.py"
+mv "$TARGET/ai_gateway.py.new" "$TARGET/ai_gateway.py"
 mv "$TARGET/worker.py.new" "$TARGET/worker.py"
 mv "$TARGET/github_app.py.new" "$TARGET/github_app.py"
 mv "$TARGET/qoder_runner.py.new" "$TARGET/qoder_runner.py"
@@ -63,30 +76,6 @@ for _ in $(seq 1 20); do
     && systemctl is-active --quiet tv-ticket-agent.service \
     && systemctl is-active --quiet tv-ticket-worker.service; then
     trap - ERR
-    if [[ ! -f /var/lib/tv-ticket-agent/smtp-settings.json ]]; then
-      SMTP_SETUP_TOKEN="$(/usr/bin/python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
-      /usr/bin/python3 - "$SMTP_SETUP_TOKEN" <<'PYSETUP'
-import hashlib, json, os, pwd, sys
-from datetime import datetime, timezone, timedelta
-from pathlib import Path
-token=sys.argv[1]
-path=Path("/var/lib/tv-ticket-agent/smtp-bootstrap.json")
-payload=json.dumps({
-    "token_hash": hashlib.sha256(token.encode()).hexdigest(),
-    "expires_at": (datetime.now(timezone.utc)+timedelta(hours=2)).isoformat(timespec="milliseconds").replace("+00:00","Z")
-},separators=(",",":")).encode()
-tmp=path.with_suffix(".tmp")
-fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600)
-with os.fdopen(fd,"wb") as stream:
-    stream.write(payload); stream.flush(); os.fsync(stream.fileno())
-uid=pwd.getpwnam("tv-ticket-agent").pw_uid
-gid=pwd.getpwnam("tv-ticket-agent").pw_gid
-os.chown(tmp,uid,gid); os.chmod(tmp,0o600); os.replace(tmp,path)
-os.chown(path,uid,gid); os.chmod(path,0o600)
-PYSETUP
-      echo "SMTP_SETUP_URL=https://tickets.dinceryuksek.com/ticket-portal.html#smtp-setup=$SMTP_SETUP_TOKEN"
-      unset SMTP_SETUP_TOKEN
-    fi
     echo "ticket API, worker and isolated Qoder runner ready; backup=$BACKUP"
     exit 0
   fi

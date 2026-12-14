@@ -5,7 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-import portal_auth
+import ai_gateway
 
 ROOT=Path(__file__).resolve().parent
 DB=Path(os.environ.get("TV_TICKET_DB","/var/lib/tv-ticket-agent/tickets.sqlite3"))
@@ -105,7 +105,11 @@ def add_event(c,ticket,kind,msg,attempt=None,level="info",payload=None):
 
 def auth(h,body,required_scope):
  did=h.headers.get("X-Device-ID",""); ts=h.headers.get("X-Device-Timestamp",""); nonce=h.headers.get("X-Device-Nonce",""); sig=h.headers.get("X-Device-Signature","")
- if not did or len(did)>100 or not ts.isdigit() or not nonce or len(nonce)>100 or not sig: raise ApiError(401,"device_auth_required","Device signature headers are required")
+ bearer=h.headers.get("Authorization","")
+ access_token=bearer[7:].strip() if bearer.lower().startswith("bearer ") else ""
+ if not did or len(did)>100 or not ts.isdigit() or not nonce or len(nonce)>100 or not sig: raise ApiError(401,"device_auth_required","Cihaz imzası gerekli.")
+ if not access_token or not ai_gateway.validate_session(access_token,did):
+  raise ApiError(401,"ai_session_expired","AI oturumu geçersiz veya süresi dolmuş. AI erişim parolanızla yeniden bağlanın.")
  if abs(int(time.time())-int(ts))>300: raise ApiError(401,"signature_expired","Timestamp outside allowed window")
  c=db()
  try:
@@ -113,8 +117,6 @@ def auth(h,body,required_scope):
                "FROM ticket_devices d LEFT JOIN portal_accounts a ON a.user_id=d.account_id WHERE d.device_id=?",(did,)).fetchone()
  finally: c.close()
  if not r or r["revoked_at"]: raise ApiError(401,"device_not_authorized","Device is not active")
- if r["account_id"] and r["account_status"]!="approved":
-  raise ApiError(403,"account_not_approved","Device owner's account is not approved")
  digest=hashlib.sha256(body).hexdigest()
  canonical_path=h.headers.get("X-Original-URI",h.path)
  canonical=f"{h.command.upper()}\n{canonical_path}\n{ts}\n{nonce}\n{digest}".encode()
@@ -157,20 +159,9 @@ def openapi():
    "schemas":{"CreateTicket":{"type":"object","required":["note","app_version"],"properties":{"note":{"type":"string","maxLength":8000},"app_version":{"type":"string","maxLength":100},"device":{"type":"object"},"log_snapshot":{"type":"string","maxLength":430000},"created_at_client":{"type":"string","format":"date-time"}}}}},
   "security":[{"deviceId":[],"timestamp":[],"nonce":[],"signature":[]}],
   "paths":{
-   "/v1/devices/enroll":{"post":{"deprecated":True,"description":"Legacy compatibility for already-issued, unexpired enrollment codes only. New enrollment uses browser account approval.","responses":{"201":{"description":"Legacy device enrolled"},"401":{"description":"No valid previously issued code"}}}},
-   "/v1/device-links":{"post":{"security":[],"requestBody":{"required":True,"content":{"application/json":{"schema":{"type":"object","required":["device_id","label","public_key_pem","poll_secret"],"properties":{"device_id":{"type":"string","format":"uuid"},"label":{"type":"string"},"public_key_pem":{"type":"string"},"poll_secret":{"type":"string"}}}}}},"responses":{"201":{"description":"Browser approval URL created"}}}},
-   "/v1/device-links/{id}/status":{"get":{"security":[],"parameters":[{"in":"path","name":"id","required":True,"schema":{"type":"string","format":"uuid"}},{"in":"header","name":"X-Device-Link-Secret","required":True,"schema":{"type":"string"}}],"responses":{"200":{"description":"pending, approved, rejected or expired"}}}},
-   "/v1/portal/session":{"get":{"security":[],"responses":{"200":{"description":"Current browser account session and CSRF token"}}}},
-   "/v1/portal/register":{"post":{"security":[],"responses":{"201":{"description":"Account created; admin approval required"}}}},
-   "/v1/portal/login":{"post":{"security":[],"responses":{"200":{"description":"Browser session created"}}}},
-   "/v1/portal/logout":{"post":{"security":[],"responses":{"200":{"description":"Browser session revoked"}}}},
-   "/v1/portal/password":{"post":{"security":[],"responses":{"200":{"description":"Password changed"}}}},
-   "/v1/portal/password-reset/request":{"post":{"security":[],"responses":{"200":{"description":"Password reset email requested"}}}},
-   "/v1/portal/password-reset/confirm":{"post":{"security":[],"responses":{"200":{"description":"Password reset completed"}}}},
-   "/v1/portal/admin/mail-config":{"get":{"security":[],"responses":{"200":{"description":"SMTP configuration status"}}},"post":{"security":[],"responses":{"200":{"description":"SMTP credentials validated and stored"}}}},
-   "/v1/portal/admin/mail-config/bootstrap":{"post":{"security":[],"responses":{"200":{"description":"One-time SMTP bootstrap completed"}}}},
-   "/v1/portal/admin/accounts":{"get":{"security":[],"responses":{"200":{"description":"Pending account approvals"}}},"post":{"security":[],"responses":{"200":{"description":"Account approved or rejected"}}}},
-   "/v1/portal/device-links/{id}/approve":{"post":{"security":[],"responses":{"200":{"description":"Device enrolled to approved account"}}}},
+   "/v1/ai/status":{"get":{"security":[],"responses":{"200":{"description":"AI gateway configured status"}}}},
+   "/v1/ai/auth":{"post":{"security":[],"requestBody":{"required":True,"content":{"application/json":{"schema":{"type":"object","required":["password","device_id","label","public_key_pem"],"properties":{"password":{"type":"string","minLength":14,"maxLength":128},"device_id":{"type":"string","format":"uuid"},"label":{"type":"string"},"public_key_pem":{"type":"string"}}}}}},"responses":{"200":{"description":"12-hour device-bound access token"},"401":{"description":"Wrong AI password"},"429":{"description":"Login rate limited"}}}},
+   "/v1/ai/logout":{"post":{"responses":{"200":{"description":"AI session revoked"}}}},
    "/v1/health":{"get":{"security":[],"responses":{"200":{"description":"API and worker health"}}}},
    "/v1/ready":{"get":{"security":[],"responses":{"200":{"description":"Database ready"},"503":{"description":"Database unavailable"}}}},
    "/openapi.json":{"get":{"security":[],"responses":{"200":{"description":"OpenAPI 3.0.3"}}}},
@@ -196,11 +187,17 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   path=urlsplit(self.path)
   try:
-   if portal_auth.handle_get(self,path): return
-   if path.path=="/v1/health": return self.out(200,{"ok":True,"service":"tv-ticket-agent","worker_enabled":worker_alive()})
+   if path.path.startswith("/v1/portal/") or path.path.startswith("/v1/device-links/"):
+    return self.out(410,{"error":{"code":"legacy_enrollment_disabled","message":"Eski hesap/PIN eşleştirmesi kaldırıldı. Android uygulamasında AI erişim parolasıyla bağlanın."}})
+   if path.path=="/v1/ai/status":
+    return self.out(200,{"configured":ai_gateway.password_configured(),"session_hours":ai_gateway.SESSION_HOURS})
+   if path.path=="/v1/health": return self.out(200,{"ok":True,"service":"tv-ticket-agent","worker_enabled":worker_alive(),"ai_gateway_configured":ai_gateway.password_configured()})
    if path.path=="/v1/ready":
-    try: ok=ready(); return self.out(200 if ok else 503,{"ok":ok,"database":"ready" if ok else "not_ready"})
-    except Exception: return self.out(503,{"ok":False,"database":"unavailable"})
+    try:
+     ok=ready()
+     return self.out(200 if ok else 503,{"ok":ok,"database":"ready" if ok else "not_ready",
+      "ai_gateway_configured":ai_gateway.password_configured()})
+    except Exception: return self.out(503,{"ok":False,"database":"unavailable","ai_gateway_configured":False})
    if path.path=="/openapi.json": return self.out(200,openapi())
    did=auth(self,b"","tickets:read")
    c=db()
@@ -240,58 +237,37 @@ class Handler(BaseHTTPRequestHandler):
     for x in artifacts: x["metadata"]=json.loads(x.pop("metadata_json"))
     return self.out(200,{"ticket":ticket,"messages":messages,"attempts":attempts,"artifacts":artifacts})
    finally: c.close()
-  except portal_auth.PortalError as e: portal_auth.handle_error(self,e)
+  except ai_gateway.GatewayError as e: self.out(e.status,{"error":{"code":e.code,"message":e.message}})
   except ApiError as e: self.out(e.status,{"error":{"code":e.code,"message":e.message}})
   except (ValueError,sqlite3.Error): self.out(400,{"error":{"code":"invalid_request","message":"Invalid query or database request"}})
   except Exception: logger.exception("GET handler failure"); self.out(500,{"error":{"code":"internal_error","message":"Internal server error"}})
  def do_POST(self):
   try:
    b=self.body(); p=urlsplit(self.path)
-   if portal_auth.handle_post(self,p,b): return
-   if p.path=="/v1/devices/enroll":
-    # Temporary compatibility: accept only previously issued, unexpired codes.
-    # The issue-code admin command is removed; new devices use account approval.
-    limit_enrollment_attempt(self)
+   if p.path.startswith("/v1/portal/") or p.path.startswith("/v1/device-links") or p.path=="/v1/devices/enroll":
+    return self.out(410,{"error":{"code":"legacy_enrollment_disabled","message":"Eski hesap/PIN eşleştirmesi kaldırıldı. Android uygulamasında AI erişim parolasıyla bağlanın."}})
+   if p.path=="/v1/ai/auth":
     data=parse_body(b)
-    return self.enroll(data)
+    candidate=self.headers.get("CF-Connecting-IP","").strip()
+    try: client_ip=str(ipaddress.ip_address(candidate))
+    except ValueError: client_ip=str(self.client_address[0])
+    return self.out(200,ai_gateway.authenticate(data,client_ip))
+   if p.path=="/v1/ai/logout":
+    did=auth(self,b,"tickets:read")
+    bearer=self.headers.get("Authorization","")
+    token=bearer[7:].strip() if bearer.lower().startswith("bearer ") else ""
+    ai_gateway.revoke_session(token,did)
+    return self.out(200,{"ok":True})
    scope=("tickets:create" if p.path=="/v1/tickets" else "tickets:reply" if p.path.endswith("/reply") else "tickets:cancel" if p.path.endswith("/cancel") else "tickets:read")
    did=auth(self,b,scope); data=parse_body(b)
    if p.path=="/v1/tickets": return self.create(did,b,data)
    m=re.fullmatch(r"/v1/tickets/([0-9a-fA-F-]{36})/(reply|cancel)",p.path)
    if not m: return self.out(404,{"error":{"code":"not_found","message":"Route not found"}})
    return self.reply(*m.groups(),did,data) if m.group(2)=="reply" else self.cancel(m.group(1),did)
-  except portal_auth.PortalError as e: portal_auth.handle_error(self,e)
+  except ai_gateway.GatewayError as e: self.out(e.status,{"error":{"code":e.code,"message":e.message}})
   except ApiError as e: self.out(e.status,{"error":{"code":e.code,"message":e.message}})
   except (ValueError,sqlite3.Error): self.out(400,{"error":{"code":"invalid_request","message":"Invalid JSON or request"}})
   except Exception: logger.exception("POST handler failure"); self.out(500,{"error":{"code":"internal_error","message":"Internal server error"}})
- def enroll(self,data):
-  device_id=data.get("device_id",""); label=data.get("label",""); pem=data.get("public_key_pem",""); code=data.get("enrollment_code","")
-  if not isinstance(device_id,str) or not re.fullmatch(r"[0-9a-fA-F-]{36}",device_id): raise ApiError(400,"invalid_device_id","A UUID device_id is required")
-  if not isinstance(label,str) or len(label)>120: raise ApiError(400,"invalid_label","Invalid device label")
-  if not isinstance(code,str) or not (re.fullmatch(r"[0-9]{6}",code) or re.fullmatch(r"[A-Za-z0-9_-]{20,128}",code)):
-   raise ApiError(400,"invalid_enrollment_code","Eşleştirme PIN'i 6 rakam olmalı.")
-  if not isinstance(pem,str) or len(pem)>4096: raise ApiError(400,"invalid_public_key","A P-256 public key PEM is required")
-  try:
-   key=serialization.load_pem_public_key(pem.encode())
-   if not isinstance(key,ec.EllipticCurvePublicKey) or not isinstance(key.curve,ec.SECP256R1): raise ValueError()
-  except Exception: raise ApiError(400,"invalid_public_key","Public key must be ECDSA P-256")
-  stamp=now(); code_hash=hashlib.sha256(code.encode()).hexdigest()
-  c=db()
-  try:
-   c.execute("BEGIN IMMEDIATE")
-   row=c.execute("SELECT code_hash FROM ticket_enrollment_codes WHERE code_hash=? AND consumed_at IS NULL AND expires_at>?",(code_hash,stamp)).fetchone()
-   if not row: raise ApiError(401,"enrollment_code_rejected","PIN yanlış, süresi dolmuş veya daha önce kullanılmış. Yeni PIN üretin.")
-   if c.execute("SELECT 1 FROM ticket_devices WHERE device_id=?",(device_id,)).fetchone(): raise ApiError(409,"device_already_registered","Device ID already exists")
-   c.execute("UPDATE ticket_enrollment_codes SET consumed_at=? WHERE code_hash=?",(stamp,code_hash))
-   c.execute("INSERT INTO ticket_devices(device_id,public_key_pem,label,created_at,permissions_json) VALUES(?,?,?,?,?)",
-             (device_id,pem,label,stamp,json.dumps(["tickets:read","tickets:create","tickets:reply","tickets:cancel"])))
-   c.execute("COMMIT")
-   return self.out(201,{"ok":True,"device_id":device_id,"permissions":["tickets:read","tickets:create","tickets:reply","tickets:cancel"]})
-  except Exception:
-   if c.in_transaction: c.execute("ROLLBACK")
-   raise
-  finally: c.close()
-
  def create(self,did,raw,data):
   note=data.get("note"); app=data.get("app_version"); snap=data.get("log_snapshot","")
   if not isinstance(note,str) or not note.strip() or len(note)>8000: raise ApiError(400,"invalid_note","note is required, max 8000 characters")

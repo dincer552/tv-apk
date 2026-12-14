@@ -28,13 +28,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Ticket API regression tests
+      - name: AI Gateway and ticket API regression tests
         run: |
           set -euo pipefail
           python -m pip install --disable-pip-version-check -r backend/ticket-agent/requirements.txt
           cd backend/ticket-agent
           python -m unittest -v tests.py
-          python test_portal_flow.py
       - uses: actions/setup-java@v5
         with:
           distribution: temurin

@@ -7,17 +7,25 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import main
 import backup
 import worker
+import ai_gateway
 
 class ApiTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory()
   main.DB=Path(self.temp.name)/"tickets.sqlite3"
+  ai_gateway.DB=main.DB
+  ai_gateway.CONFIG_PATH=Path(self.temp.name)/"ai-gateway.json"
   main.migrate()
+  self.ai_password="test-only-ai-gateway-passphrase"
+  ai_gateway.write_password_config(self.ai_password)
   self.key=ec.generate_private_key(ec.SECP256R1())
   pub=self.key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()
-  c=main.db()
-  c.execute("INSERT INTO ticket_devices(device_id,public_key_pem,label,created_at) VALUES(?,?,?,?)",("test-device",pub,"test",main.now()))
-  c.close()
+  self.device_id=str(uuid.uuid4())
+  issued=ai_gateway.authenticate({
+   "password":self.ai_password,"device_id":self.device_id,
+   "label":"test device","public_key_pem":pub
+  },"127.0.0.1")
+  self.access_token=issued["access_token"]
   self.srv=main.Server(("127.0.0.1",0),main.Handler)
   self.thread=threading.Thread(target=self.srv.serve_forever,daemon=True); self.thread.start()
   self.base="http://127.0.0.1:%d"%self.srv.server_address[1]
@@ -32,8 +40,9 @@ class ApiTests(unittest.TestCase):
    ts=str(int(time.time())); n=nonce or str(uuid.uuid4())
    canonical=f"{method}\n{path}\n{ts}\n{n}\n{hashlib.sha256(body).hexdigest()}".encode()
    sig=self.key.sign(canonical,ec.ECDSA(hashes.SHA256()))
-   req.add_header("X-Device-ID","test-device"); req.add_header("X-Device-Timestamp",ts)
+   req.add_header("X-Device-ID",self.device_id); req.add_header("X-Device-Timestamp",ts)
    req.add_header("X-Device-Nonce",n); req.add_header("X-Device-Signature",base64.urlsafe_b64encode(sig).decode().rstrip("="))
+   req.add_header("Authorization","Bearer "+self.access_token)
   try:
    with urllib.request.urlopen(req,timeout=3) as r: return r.status,json.loads(r.read())
   except urllib.error.HTTPError as e: return e.code,json.loads(e.read())
@@ -75,15 +84,15 @@ class ApiTests(unittest.TestCase):
   status,result=self.call("POST","/v1/devices/enroll",{
    "device_id":str(uuid.uuid4()),"label":"legacy-transition","public_key_pem":pem,"enrollment_code":"123456"
   },auth=False)
-  self.assertEqual(status,401)
-  self.assertEqual(result["error"]["code"],"enrollment_code_rejected")
+  self.assertEqual(status,410)
+  self.assertEqual(result["error"]["code"],"legacy_enrollment_disabled")
  def test_unauthorized_and_replay_rejected(self):
   status,_=self.call("GET","/v1/tickets",auth=False); self.assertEqual(status,401)
   nonce=str(uuid.uuid4())
   status,_=self.call("GET","/v1/tickets",nonce=nonce); self.assertEqual(status,200)
   status,_=self.call("GET","/v1/tickets",nonce=nonce); self.assertEqual(status,401)
  def test_device_scope_is_enforced(self):
-  c=main.db(); c.execute("UPDATE ticket_devices SET permissions_json=? WHERE device_id=?",('["tickets:read"]',"test-device")); c.close()
+  c=main.db(); c.execute("UPDATE ticket_devices SET permissions_json=? WHERE device_id=?",('["tickets:read"]',self.device_id)); c.close()
   self.assertEqual(self.call("GET","/v1/tickets")[0],200)
   status,_=self.call("POST","/v1/tickets",{"note":"scope test","app_version":"1"},"scope-key")
   self.assertEqual(status,403)
@@ -95,6 +104,52 @@ class ApiTests(unittest.TestCase):
   self.base="http://127.0.0.1:%d"%self.srv.server_address[1]
   status,d=self.call("GET","/v1/tickets/"+tid)
   self.assertEqual(status,200); self.assertEqual(d["ticket"]["ticket_id"],tid)
+ def test_ai_password_login_issues_device_bound_session(self):
+  new_key=ec.generate_private_key(ec.SECP256R1())
+  new_pem=new_key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+  payload={"password":"wrong-password","device_id":str(uuid.uuid4()),"label":"second device","public_key_pem":new_pem}
+  status,bad=self.call("POST","/v1/ai/auth",payload,auth=False)
+  self.assertEqual(status,401); self.assertEqual(bad["error"]["code"],"ai_login_failed")
+  payload["password"]=self.ai_password
+  status,good=self.call("POST","/v1/ai/auth",payload,auth=False)
+  self.assertEqual(status,200); self.assertIn("access_token",good)
+  self.assertEqual(good["expires_in"],12*60*60)
+  self.assertTrue(ai_gateway.validate_session(good["access_token"],payload["device_id"]))
+  self.assertFalse(ai_gateway.validate_session(good["access_token"],self.device_id))
+  c=main.db()
+  device=c.execute("SELECT permissions_json,account_id FROM ticket_devices WHERE device_id=?",(payload["device_id"],)).fetchone()
+  self.assertIsNotNone(device); self.assertIsNone(device["account_id"])
+  self.assertIn("tickets:create",device["permissions_json"])
+  c.close()
+
+ def test_ai_logout_revokes_session(self):
+  status,result=self.call("POST","/v1/ai/logout",{})
+  self.assertEqual(status,200); self.assertTrue(result["ok"])
+  self.assertFalse(ai_gateway.validate_session(self.access_token,self.device_id))
+  status,_=self.call("GET","/v1/tickets")
+  self.assertEqual(status,401)
+
+ def test_changing_shared_password_revokes_all_existing_sessions(self):
+  self.assertTrue(ai_gateway.validate_session(self.access_token,self.device_id))
+  new_password="new-shared-ai-passphrase-for-tests"
+  ai_gateway.write_password_config(new_password)
+  self.assertFalse(ai_gateway.validate_session(self.access_token,self.device_id))
+  status,_=self.call("GET","/v1/tickets")
+  self.assertEqual(status,401)
+  self.assertNotIn(new_password,ai_gateway.CONFIG_PATH.read_text(encoding="utf-8"))
+  pub=self.key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+  login=self.call("POST","/v1/ai/auth",{
+   "password":new_password,"device_id":self.device_id,"label":"test device","public_key_pem":pub
+  },auth=False)
+  self.assertEqual(login[0],200)
+  self.assertTrue(ai_gateway.validate_session(login[1]["access_token"],self.device_id))
+
+ def test_old_portal_and_device_link_routes_are_disabled(self):
+  status,body=self.call("GET","/v1/portal/session",auth=False)
+  self.assertEqual(status,410); self.assertEqual(body["error"]["code"],"legacy_enrollment_disabled")
+  status,body=self.call("POST","/v1/device-links",{},auth=False)
+  self.assertEqual(status,410); self.assertEqual(body["error"]["code"],"legacy_enrollment_disabled")
+
  def test_backup_restore(self):
   self.create()
   dest=Path(self.temp.name)/"backups"
@@ -110,6 +165,7 @@ class ApiTests(unittest.TestCase):
   self.assertEqual(self.call("GET","/v1/ready",auth=False)[0],200)
   status,spec=self.call("GET","/openapi.json",auth=False)
   self.assertEqual(status,200); self.assertIn("/v1/tickets/{id}/events",spec["paths"])
+  self.assertIn("/v1/ai/auth",spec["paths"])
 
 class WorkerStreamTests(unittest.TestCase):
  def setUp(self):
