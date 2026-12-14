@@ -115,14 +115,59 @@ with tempfile.TemporaryDirectory() as temp:
     original_smtp_send = portal_auth._smtp_send
     original_mail_config = portal_auth.MAIL_CONFIG
     original_mail_key = portal_auth.MAIL_KEY
+    original_bootstrap_file = portal_auth.SMTP_BOOTSTRAP_FILE
     mail_dir = Path(tempfile.mkdtemp())
     portal_auth.MAIL_CONFIG = mail_dir / "smtp-settings.json"
     portal_auth.MAIL_KEY = mail_dir / "smtp-settings.key"
+    portal_auth.SMTP_BOOTSTRAP_FILE = mail_dir / "smtp-bootstrap.json"
     smtp_messages = []
     portal_auth._smtp_send = lambda sender, password, recipient, subject, body: smtp_messages.append(
         (sender, password, recipient, subject, body)
     )
     try:
+        # First-time setup works without an authenticated portal account, but
+        # requires a short-lived token created by the root deployment script.
+        import datetime, os
+        setup_token = "smtp-bootstrap-" + ("B" * 64)
+        portal_auth.SMTP_BOOTSTRAP_FILE.write_text(json.dumps({
+            "token_hash": portal_auth.hash_token(setup_token),
+            "expires_at": portal_auth.stamp(portal_auth.now_dt() + datetime.timedelta(hours=2))
+        }), encoding="utf-8")
+        os.chmod(portal_auth.SMTP_BOOTSTRAP_FILE, 0o600)
+        bootstrap_request = FakeHandler({
+            "Host": "tickets.dinceryuksek.com", "Origin": portal_auth.PORTAL_ORIGIN,
+            "Cookie": portal_auth.CSRF_COOKIE + "=" + csrf, "X-CSRF-Token": csrf
+        })
+        status, bootstrap_result = post(
+            bootstrap_request, "/v1/portal/admin/mail-config/bootstrap", {
+                "setup_token": setup_token,
+                "sender": "dinceryuksek@gmail.com",
+                "app_password": "abcd efgh ijkl mnop"
+            }
+        )
+        assert status == 200 and bootstrap_result["configured"] is True
+        assert not portal_auth.SMTP_BOOTSTRAP_FILE.exists()
+        assert portal_auth._load_mail_settings() == ("dinceryuksek@gmail.com", "abcdefghijklmnop")
+        stored = portal_auth.MAIL_CONFIG.read_text(encoding="utf-8")
+        assert "abcdefghijklmnop" not in stored
+        assert portal_auth.MAIL_CONFIG.stat().st_mode & 0o077 == 0
+        assert portal_auth.MAIL_KEY.stat().st_mode & 0o077 == 0
+        assert smtp_messages and smtp_messages[0][1] == "abcdefghijklmnop"
+
+        # A bootstrap token is one-use and cannot configure SMTP again.
+        replay = FakeHandler({
+            "Host": "tickets.dinceryuksek.com", "Origin": portal_auth.PORTAL_ORIGIN,
+            "Cookie": portal_auth.CSRF_COOKIE + "=" + csrf, "X-CSRF-Token": csrf
+        })
+        try:
+            post(replay, "/v1/portal/admin/mail-config/bootstrap", {
+                "setup_token": setup_token, "sender": "dinceryuksek@gmail.com",
+                "app_password": "qrst uvwx yzab cdef"
+            })
+            raise AssertionError("SMTP bootstrap token unexpectedly reused")
+        except portal_auth.PortalError as exc:
+            assert exc.status == 401 and exc.code == "smtp_setup_token_invalid"
+
         mail_admin = FakeHandler({
             "Host": "tickets.dinceryuksek.com", "Origin": portal_auth.PORTAL_ORIGIN,
             "Cookie": admin_cookie, "X-CSRF-Token": admin_csrf
@@ -188,6 +233,7 @@ with tempfile.TemporaryDirectory() as temp:
         portal_auth._smtp_send = original_smtp_send
         portal_auth.MAIL_CONFIG = original_mail_config
         portal_auth.MAIL_KEY = original_mail_key
+        portal_auth.SMTP_BOOTSTRAP_FILE = original_bootstrap_file
         import shutil
         shutil.rmtree(mail_dir, ignore_errors=True)
 

@@ -168,6 +168,7 @@ def openapi():
    "/v1/portal/password-reset/request":{"post":{"security":[],"responses":{"200":{"description":"Password reset email requested"}}}},
    "/v1/portal/password-reset/confirm":{"post":{"security":[],"responses":{"200":{"description":"Password reset completed"}}}},
    "/v1/portal/admin/mail-config":{"get":{"security":[],"responses":{"200":{"description":"SMTP configuration status"}}},"post":{"security":[],"responses":{"200":{"description":"SMTP credentials validated and stored"}}}},
+   "/v1/portal/admin/mail-config/bootstrap":{"post":{"security":[],"responses":{"200":{"description":"One-time SMTP bootstrap completed"}}}},
    "/v1/portal/admin/accounts":{"get":{"security":[],"responses":{"200":{"description":"Pending account approvals"}}},"post":{"security":[],"responses":{"200":{"description":"Account approved or rejected"}}}},
    "/v1/portal/device-links/{id}/approve":{"post":{"security":[],"responses":{"200":{"description":"Device enrolled to approved account"}}}},
    "/v1/health":{"get":{"security":[],"responses":{"200":{"description":"API and worker health"}}}},

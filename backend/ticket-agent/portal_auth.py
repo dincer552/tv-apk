@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Account approval and browser-assisted device linking for the TV Ticket Agent."""
-import argparse, base64, hashlib, hmac, ipaddress, json, logging, os, re, secrets, smtplib, ssl, sqlite3, tempfile, time, uuid
+import argparse, base64, fcntl, hashlib, hmac, ipaddress, json, logging, os, re, secrets, smtplib, ssl, sqlite3, tempfile, time, uuid
 from datetime import datetime, timezone, timedelta
 from http.cookies import SimpleCookie
 from email.message import EmailMessage
@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 DB = Path(os.environ.get("TV_TICKET_DB", "/var/lib/tv-ticket-agent/tickets.sqlite3"))
 MAIL_CONFIG = DB.parent / "smtp-settings.json"
 MAIL_KEY = DB.parent / "smtp-settings.key"
+SMTP_BOOTSTRAP_FILE = DB.parent / "smtp-bootstrap.json"
 MAIL_SENDER = "dinceryuksek@gmail.com"
 MAIL_HOST = "smtp.gmail.com"
 MAIL_PORT = 587
@@ -168,6 +169,44 @@ def configure_mail(data):
 def mail_config_status():
     configured = MAIL_CONFIG.is_file() and MAIL_KEY.is_file()
     return {"configured": configured, "sender": MAIL_SENDER if configured else None}
+
+def configure_mail_with_bootstrap(data):
+    token = data.get("setup_token")
+    if not isinstance(token, str) or len(token) < 40 or len(token) > 200:
+        raise PortalError(401, "smtp_setup_token_invalid", "İlk Gmail kurulum bağlantısı geçersiz veya süresi dolmuş.")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(SMTP_BOOTSTRAP_FILE, flags)
+    except OSError:
+        raise PortalError(401, "smtp_setup_token_invalid", "İlk Gmail kurulum bağlantısı geçersiz veya süresi dolmuş.")
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise PortalError(409, "smtp_setup_in_progress", "Gmail ilk kurulumu zaten devam ediyor.")
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as stream:
+            setup = json.load(stream)
+        valid = (
+            isinstance(setup, dict)
+            and isinstance(setup.get("token_hash"), str)
+            and isinstance(setup.get("expires_at"), str)
+            and parse_stamp(setup["expires_at"]) > now_dt()
+            and hmac.compare_digest(setup["token_hash"], hash_token(token))
+        )
+        if not valid:
+            raise PortalError(401, "smtp_setup_token_invalid", "İlk Gmail kurulum bağlantısı geçersiz veya süresi dolmuş.")
+        if mail_config_status()["configured"]:
+            raise PortalError(409, "smtp_already_configured", "Gmail SMTP zaten yapılandırılmış.")
+        result = configure_mail(data)
+        os.unlink(SMTP_BOOTSTRAP_FILE)
+        return result
+    except PortalError:
+        raise
+    except Exception as exc:
+        logger.warning("SMTP bootstrap failed (%s)", type(exc).__name__)
+        raise PortalError(500, "smtp_setup_failed", "Gmail ilk kurulumu tamamlanamadı.")
+    finally:
+        os.close(fd)
 
 def request_password_reset(email):
     email = str(email or "").strip().lower()
@@ -669,6 +708,13 @@ def handle_post(handler, path, raw):
         rate_limit(handler, "password-reset-confirm", limit=10, window_seconds=3600)
         data = read_json(raw)
         result = reset_account_password(data.get("token"), data.get("new_password"))
+        send_json(handler, 200, result)
+        return True
+    if route == "/v1/portal/admin/mail-config/bootstrap":
+        require_csrf(handler)
+        rate_limit(handler, "smtp-bootstrap", limit=5, window_seconds=3600)
+        data = read_json(raw)
+        result = configure_mail_with_bootstrap(data)
         send_json(handler, 200, result)
         return True
     if route == "/v1/portal/admin/mail-config":
