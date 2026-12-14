@@ -104,6 +104,14 @@ class ApiTests(unittest.TestCase):
   self.base="http://127.0.0.1:%d"%self.srv.server_address[1]
   status,d=self.call("GET","/v1/tickets/"+tid)
   self.assertEqual(status,200); self.assertEqual(d["ticket"]["ticket_id"],tid)
+ def test_ai_password_accepts_ten_characters_and_rejects_nine(self):
+  ten="A1b2C3d4E5"
+  ai_gateway.write_password_config(ten)
+  self.assertTrue(ai_gateway.password_configured())
+  self.assertTrue(ai_gateway.verify_password(ten))
+  with self.assertRaises(ValueError):
+   ai_gateway.write_password_config("A1b2C3d4")
+
  def test_ai_password_login_issues_device_bound_session(self):
   new_key=ec.generate_private_key(ec.SECP256R1())
   new_pem=new_key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()

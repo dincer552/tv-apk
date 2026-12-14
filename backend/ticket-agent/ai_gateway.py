@@ -75,8 +75,8 @@ def _atomic_write_config(password_hash):
             pass
 
 def write_password_config(password):
-    if not isinstance(password, str) or len(password) < 14 or len(password) > 128:
-        raise ValueError("AI erişim parolası 14-128 karakter olmalı.")
+    if not isinstance(password, str) or len(password) < 10 or len(password) > 128:
+        raise ValueError("AI erişim parolası 10-128 karakter olmalı.")
     _atomic_write_config(_scrypt_hash(password))
     # Changing the shared secret immediately invalidates every previously issued session.
     try:
@@ -100,9 +100,9 @@ def configure_password_interactive():
     print("TV Kumanda AI Gateway ilk parola kurulumu")
     print("Parola ekranda gösterilmeyecek; VM'de scrypt hash'i olarak saklanacak.")
     while True:
-        first = getpass.getpass("Yeni AI erişim parolası (en az 14 karakter): ")
+        first = getpass.getpass("Yeni AI erişim parolası (en az 10 karakter): ")
         if len(first) < 14 or len(first) > 128:
-            print("Parola 14-128 karakter arasında olmalı.")
+            print("Parola 10-128 karakter arasında olmalı.")
             continue
         second = getpass.getpass("Parolayı tekrar girin: ")
         if not hmac.compare_digest(first, second):
