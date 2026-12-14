@@ -17,6 +17,9 @@ object TicketDeviceKeys {
     private const val KEY_DEVICE_ID = "ticket_device_id"
     private const val KEY_REGISTERED = "ticket_device_registered"
     private const val KEY_ALIAS = "tv_ticket_device_key_v1"
+    private const val KEY_PENDING_LINK_ID = "ticket_pending_link_id"
+    private const val KEY_PENDING_LINK_SECRET = "ticket_pending_link_secret"
+    private const val KEY_PENDING_APPROVAL_URL = "ticket_pending_approval_url"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -39,7 +42,38 @@ object TicketDeviceKeys {
     }
 
     fun markRegistered(context: Context) {
-        prefs(context).edit().putBoolean(KEY_REGISTERED, true).apply()
+        prefs(context).edit()
+            .putBoolean(KEY_REGISTERED, true)
+            .remove(KEY_PENDING_LINK_ID)
+            .remove(KEY_PENDING_LINK_SECRET)
+            .remove(KEY_PENDING_APPROVAL_URL)
+            .apply()
+    }
+
+    fun savePendingLink(context: Context, requestId: String, pollSecret: String, approvalUrl: String) {
+        prefs(context).edit()
+            .putBoolean(KEY_REGISTERED, false)
+            .putString(KEY_PENDING_LINK_ID, requestId)
+            .putString(KEY_PENDING_LINK_SECRET, pollSecret)
+            .putString(KEY_PENDING_APPROVAL_URL, approvalUrl)
+            .apply()
+    }
+
+    fun pendingLinkId(context: Context): String? =
+        prefs(context).getString(KEY_PENDING_LINK_ID, null)?.takeIf { it.isNotBlank() }
+
+    fun pendingLinkSecret(context: Context): String? =
+        prefs(context).getString(KEY_PENDING_LINK_SECRET, null)?.takeIf { it.isNotBlank() }
+
+    fun pendingApprovalUrl(context: Context): String? =
+        prefs(context).getString(KEY_PENDING_APPROVAL_URL, null)?.takeIf { it.isNotBlank() }
+
+    fun clearPendingLink(context: Context) {
+        prefs(context).edit()
+            .remove(KEY_PENDING_LINK_ID)
+            .remove(KEY_PENDING_LINK_SECRET)
+            .remove(KEY_PENDING_APPROVAL_URL)
+            .apply()
     }
 
     fun markUnregistered(context: Context) {

@@ -19,6 +19,11 @@ import java.util.concurrent.TimeUnit
 const val TICKET_API_BASE_URL = "https://tickets.dinceryuksek.com"
 class TicketApiException(override val message: String, val httpCode: Int? = null, cause: Throwable? = null) : Exception(message, cause)
 private data class TicketHttpResponse(val code: Int, val message: String, val body: String)
+data class DeviceApprovalLink(
+    val requestId: String,
+    val approvalUrl: String,
+    val expiresAt: String?
+)
 
 class TicketApiClient(
     private val context: Context,
@@ -59,19 +64,60 @@ class TicketApiClient(
         }
     }
 
-    fun enroll(label: String, publicKeyPem: String, enrollmentCode: String, callback: Callback<Unit>) {
+    fun createDeviceLink(
+        label: String,
+        publicKeyPem: String,
+        pollSecret: String,
+        callback: Callback<DeviceApprovalLink>
+    ) {
         val body = org.json.JSONObject()
             .put("device_id", TicketDeviceKeys.deviceId(context))
             .put("label", label)
             .put("public_key_pem", publicKeyPem)
-            .put("enrollment_code", enrollmentCode.trim())
+            .put("poll_secret", pollSecret)
             .toString().toByteArray(Charsets.UTF_8)
-        call("POST", "/v1/devices/enroll", body, signed = false,
+        call("POST", "/v1/device-links", body, signed = false,
             onResponse = { response ->
-                when (response.code) {
-                    201 -> { TicketDeviceKeys.markRegistered(context); callback.onSuccess(Unit) }
-                    409 -> callback.onFailure(TicketApiException("Bu cihaz kimliği zaten kayıtlı. Yeni eşleştirme başlatın.", 409))
-                    else -> callback.onFailure(httpError(response))
+                if (response.code != 201) {
+                    callback.onFailure(httpError(response))
+                } else {
+                    val json = runCatching { org.json.JSONObject(response.body) }.getOrNull()
+                    val requestId = json?.optString("request_id")?.takeIf { it.isNotBlank() }
+                    val approvalUrl = json?.optString("approval_url")?.takeIf { it.startsWith("https://tickets.dinceryuksek.com/") }
+                    if (requestId == null || approvalUrl == null) {
+                        callback.onFailure(TicketApiException("Sunucu geçerli bir cihaz onay bağlantısı döndürmedi.", response.code))
+                    } else {
+                        callback.onSuccess(DeviceApprovalLink(requestId, approvalUrl, json.optString("expires_at").takeIf { it.isNotBlank() }))
+                    }
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun deviceLinkStatus(
+        requestId: String,
+        pollSecret: String,
+        callback: Callback<String>
+    ) {
+        call(
+            "GET",
+            "/v1/device-links/$requestId/status",
+            ByteArray(0),
+            extraHeaders = mapOf("X-Device-Link-Secret" to pollSecret),
+            signed = false,
+            onResponse = { response ->
+                if (response.code != 200) {
+                    callback.onFailure(httpError(response))
+                } else {
+                    val status = runCatching {
+                        org.json.JSONObject(response.body).optString("status")
+                    }.getOrDefault("")
+                    if (status in setOf("pending", "approved", "rejected", "expired")) {
+                        callback.onSuccess(status)
+                    } else {
+                        callback.onFailure(TicketApiException("Cihaz eşleştirme durumu çözümlenemedi.", response.code))
+                    }
                 }
             },
             onFailure = callback::onFailure
@@ -256,7 +302,7 @@ class TicketApiClient(
         }.getOrNull().orEmpty()
         return when (response.code) {
             400 -> TicketApiException(detail.ifBlank { "Gönderilen bilgiler geçersiz." }, 400)
-            401 -> TicketApiException(detail.ifBlank { "PIN yanlış, süresi dolmuş veya kullanılmış. Yeni PIN üretin." }, 401)
+            401 -> TicketApiException(detail.ifBlank { "Cihaz veya web hesabı yetkilendirilemedi. Hesap sayfasındaki onay durumunu kontrol edin." }, 401)
             403 -> TicketApiException(detail.ifBlank { "Bu cihazın erişim yetkisi yok. Yeniden eşleştirin." }, 403)
             404 -> TicketApiException("İstenen tiket bulunamadı.", 404)
             409 -> TicketApiException(detail.ifBlank { "İşlem çakıştı. Listeyi yenileyin." }, 409)

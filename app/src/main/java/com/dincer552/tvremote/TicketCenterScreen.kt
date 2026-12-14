@@ -2,12 +2,13 @@ package com.dincer552.tvremote
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,11 +18,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.SecureRandom
+import java.util.Base64
 
 private const val TICKET_CACHE_PREFS = "tv_ticket_center_cache_v1"
 private const val TICKET_CACHE_KEY = "ticket_list_cache"
@@ -67,9 +69,17 @@ fun TicketCenterScreen(
 
     val prefs = context.getSharedPreferences(TICKET_CACHE_PREFS, Context.MODE_PRIVATE)
 
-    var enrollmentCode by remember { mutableStateOf("") }
     var enrolling by remember { mutableStateOf(false) }
     var enrollError by remember { mutableStateOf<String?>(null) }
+    var pendingLinkId by remember { mutableStateOf(TicketDeviceKeys.pendingLinkId(context)) }
+    var pendingLinkSecret by remember { mutableStateOf(TicketDeviceKeys.pendingLinkSecret(context)) }
+    var pendingApprovalUrl by remember { mutableStateOf(TicketDeviceKeys.pendingApprovalUrl(context)) }
+    var enrollmentStatus by remember {
+        mutableStateOf(if (TicketDeviceKeys.pendingLinkId(context) != null)
+            "Web hesabı onayı bekleniyor. Aşağıdaki düğmeyle siteyi açın."
+        else "Devam etmek için web hesabınızla cihazı eşleştirin.")
+    }
+    var enrollmentPollInFlight by remember { mutableStateOf(false) }
     var activePage by remember { mutableStateOf<TicketPage?>(null) }
     var historyPage by remember { mutableStateOf<TicketPage?>(null) }
     var loadingLists by remember { mutableStateOf(false) }
@@ -202,72 +212,152 @@ fun TicketCenterScreen(
         if (screen == TcScreen.LIST) refreshLists()
     }
 
+    LaunchedEffect(screen, pendingLinkId, pendingLinkSecret) {
+        if (screen == TcScreen.ENROLLMENT && !pendingLinkId.isNullOrBlank() && !pendingLinkSecret.isNullOrBlank()) {
+            while (true) {
+                if (!enrollmentPollInFlight) {
+                    enrollmentPollInFlight = true
+                    client.deviceLinkStatus(
+                        pendingLinkId!!,
+                        pendingLinkSecret!!,
+                        object : TicketApiClient.Callback<String> {
+                            override fun onSuccess(data: String) {
+                                enrollmentPollInFlight = false
+                                when (data) {
+                                    "approved" -> {
+                                        TicketDeviceKeys.markRegistered(context)
+                                        pendingLinkId = null
+                                        pendingLinkSecret = null
+                                        pendingApprovalUrl = null
+                                        enrollmentStatus = "Cihaz hesabınıza bağlandı. Ticket listesi açılıyor."
+                                        screen = TcScreen.LIST
+                                    }
+                                    "rejected" -> {
+                                        TicketDeviceKeys.clearPendingLink(context)
+                                        pendingLinkId = null
+                                        pendingLinkSecret = null
+                                        pendingApprovalUrl = null
+                                        enrollmentStatus = "Cihaz isteği reddedildi. Yeni bir eşleştirme isteği başlatabilirsiniz."
+                                    }
+                                    "expired" -> {
+                                        TicketDeviceKeys.clearPendingLink(context)
+                                        pendingLinkId = null
+                                        pendingLinkSecret = null
+                                        pendingApprovalUrl = null
+                                        enrollmentStatus = "Eşleştirme isteğinin süresi doldu. Yeniden deneyin."
+                                    }
+                                    else -> enrollmentStatus = "Yönetici onayı bekleniyor. Web sayfasından cihazı onaylayın."
+                                }
+                            }
+                            override fun onFailure(error: TicketApiException) {
+                                enrollmentPollInFlight = false
+                                if (error.httpCode == 401 || error.httpCode == 403 || error.httpCode == 404) {
+                                    enrollError = error.message
+                                }
+                            }
+                        }
+                    )
+                }
+                kotlinx.coroutines.delay(3000)
+            }
+        }
+    }
+
     @Composable
     fun EnrollmentScreen() {
+        fun openApprovalPage() {
+            val url = pendingApprovalUrl ?: return
+            if (!url.startsWith("https://tickets.dinceryuksek.com/ticket-portal.html#")) {
+                enrollError = "Güvenli eşleştirme bağlantısı geçersiz."
+                return
+            }
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }.onFailure { error ->
+                enrollError = "Web sayfası açılamadı: " + (error.message ?: error.javaClass.simpleName)
+            }
+        }
+
+        fun createAccountLink() {
+            if (enrolling || pendingLinkId != null) return
+            enrolling = true
+            enrollError = null
+            val label = "TV Kumanda · " + android.os.Build.MODEL
+            val random = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            val pollSecret = Base64.getUrlEncoder().withoutPadding().encodeToString(random)
+            client.createDeviceLink(
+                label,
+                TicketDeviceKeys.publicKeyPem(context),
+                pollSecret,
+                callback = object : TicketApiClient.Callback<DeviceApprovalLink> {
+                    override fun onSuccess(data: DeviceApprovalLink) {
+                        TicketDeviceKeys.savePendingLink(
+                            context, data.requestId, pollSecret, data.approvalUrl
+                        )
+                        pendingLinkId = data.requestId
+                        pendingLinkSecret = pollSecret
+                        pendingApprovalUrl = data.approvalUrl
+                        enrollmentStatus = "Eşleştirme isteği oluşturuldu. Web hesabınıza giriş yapın ve cihazı onaylayın."
+                        enrolling = false
+                        openApprovalPage()
+                    }
+                    override fun onFailure(error: TicketApiException) {
+                        enrolling = false
+                        enrollError = error.message
+                    }
+                }
+            )
+        }
+
         Column(
             modifier = Modifier.padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
             Spacer(Modifier.height(8.dp))
-            Text("Cihaz eşleştirmesi", color = TcMuted, fontSize = 14.sp)
+            Text("Hesap ile cihaz eşleştirme", color = TcMuted, fontSize = 14.sp)
             Spacer(Modifier.height(20.dp))
             Surface(color = TcSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(8.dp)) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("6 haneli eşleştirme PIN'i", fontSize = 12.sp, color = TcMuted)
-                    OutlinedTextField(
-                        value = enrollmentCode,
-                        onValueChange = { enrollmentCode = it.filter(Char::isDigit).take(6) },
-                        singleLine = true,
-                        placeholder = { Text("000000") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth(),
-                        textStyle = TextStyle(fontSize = 20.sp, letterSpacing = 4.sp)
+                    Text("Cihazınızı güvenli şekilde hesabınıza bağlayın", fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold, color = TcInk)
+                    Text(
+                        "PIN veya Azure Portal komutu gerekmez. Web sitesinde hesap oluşturun ya da giriş yapın. Yeni hesaplar yönetici onayından sonra cihaz bağlayabilir.",
+                        fontSize = 11.sp, color = TcMuted, modifier = Modifier.padding(top = 8.dp)
                     )
-                    Text("PIN'i Azure Portal'da VM > Komut çalıştır bölümünden üretin. Tek kullanımlıktır.",
-                        fontSize = 11.sp, color = TcMuted, modifier = Modifier.padding(top = 6.dp))
+                    Text(
+                        enrollmentStatus,
+                        fontSize = 12.sp,
+                        color = if (pendingLinkId != null) TcAccent else TcMuted,
+                        modifier = Modifier.padding(top = 14.dp)
+                    )
                     if (enrollError != null) {
                         Text(enrollError!!, color = TcError, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                     }
-                    Row(
-                        modifier = Modifier.padding(top = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Button(
+                        onClick = { if (pendingLinkId == null) createAccountLink() else openApprovalPage() },
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                        enabled = !enrolling
                     ) {
-                        TextButton(onClick = onBack) { Text("İptal", color = TcMuted) }
-                        Button(
-                            onClick = {
-                                val label = "TV Kumanda · ${android.os.Build.MODEL}"
-                                enrolling = true
-                                client.enroll(
-                                    label,
-                                    TicketDeviceKeys.publicKeyPem(context),
-                                    enrollmentCode,
-                                    callback = object : TicketApiClient.Callback<Unit> {
-                                        override fun onSuccess(data: Unit) {
-                                                                                        enrollmentCode = ""
-                                            enrolling = false
-                                            screen = TcScreen.LIST
-                                        }
-                                        override fun onFailure(error: TicketApiException) {
-                                            enrolling = false
-                                            if (error.httpCode == 409) {
-                                                TicketDeviceKeys.rotateDeviceId(context)
-                                                enrollError = "Bu cihaz daha önce kayıt edilmiş. Yeni bir eşleştirme kodu oluşturup tekrar deneyin."
-                                            } else {
-                                                enrollError = error.message
-                                            }
-                                        }
-                                    }
-                                )
-                            },
-                            enabled = !enrolling && enrollmentCode.length == 6
-                        ) {
-                            if (enrolling) {
-                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text("CİHAZI EŞLEŞTİR")
-                            }
+                        if (enrolling) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(if (pendingLinkId == null) "HESAPLA EŞLEŞTİR" else "WEB SAYFASINI AÇ")
                         }
+                    }
+                    if (pendingLinkId != null) {
+                        TextButton(
+                            onClick = { openApprovalPage() },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("HESABIMI AÇ / CİHAZI ONAYLA") }
+                        Text(
+                            "Bu ekran açık kaldığı sürece onay otomatik kontrol edilir.",
+                            fontSize = 10.sp, color = TcMuted
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.Center) {
+                        TextButton(onClick = onBack) { Text("İPTAL", color = TcMuted) }
                     }
                 }
             }
