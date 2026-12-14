@@ -2,6 +2,7 @@ package com.dincer552.tvremote
 
 import android.content.Context
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -789,6 +790,9 @@ fun TicketCenterScreen(
     }
 
     Column(modifier = modifier.fillMaxSize().background(TcBg)) {
+        BackHandler(enabled = true) {
+            onBack()
+        }
         when (screen) {
             TcScreen.ENROLLMENT -> EnrollmentScreen()
             TcScreen.LIST -> ListScreen()
