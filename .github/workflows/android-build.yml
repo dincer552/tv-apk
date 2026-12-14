@@ -34,6 +34,7 @@ jobs:
           python -m pip install --disable-pip-version-check -r backend/ticket-agent/requirements.txt
           cd backend/ticket-agent
           python -m unittest -v tests.py
+          python test_portal_flow.py
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
