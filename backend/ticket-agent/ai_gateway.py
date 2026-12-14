@@ -101,7 +101,7 @@ def configure_password_interactive():
     print("Parola ekranda gösterilmeyecek; VM'de scrypt hash'i olarak saklanacak.")
     while True:
         first = getpass.getpass("Yeni AI erişim parolası (en az 10 karakter): ")
-        if len(first) < 14 or len(first) > 128:
+        if len(first) < 10 or len(first) > 128:
             print("Parola 10-128 karakter arasında olmalı.")
             continue
         second = getpass.getpass("Parolayı tekrar girin: ")

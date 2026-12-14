@@ -108,7 +108,8 @@ class ApiTests(unittest.TestCase):
   ten="A1b2C3d4E5"
   ai_gateway.write_password_config(ten)
   self.assertTrue(ai_gateway.password_configured())
-  self.assertTrue(ai_gateway.verify_password(ten))
+  stored=ai_gateway._load_password_hash()
+  self.assertTrue(ai_gateway._verify_password(ten,stored))
   with self.assertRaises(ValueError):
    ai_gateway.write_password_config("A1b2C3d4")
 
