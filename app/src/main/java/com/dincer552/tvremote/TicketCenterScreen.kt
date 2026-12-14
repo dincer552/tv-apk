@@ -2,14 +2,8 @@ package com.dincer552.tvremote
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
-import android.net.Uri
-import androidx.activity.ComponentActivity
-import androidx.activity.result.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts.GetContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,7 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -43,11 +37,17 @@ private fun TicketDetailSection(title: String, content: @Composable () -> Unit) 
     }
 }
 
-private val TcInk = Color(0xFF252525)
-private val TcMuted = Color(0xFF666666)
-private val TcSurface = Color.White
-private val TcAccent = Color(0xFF087CF0)
-private val TcError = Color(0xFFB3261E)
+private val TcBg = Color(0xFF080B14)
+private val TcPanel = Color(0xFF151A29)
+private val TcSurface = Color(0xFF171D2C)
+private val TcSurfaceAlt = Color(0xFF20263A)
+private val TcInk = Color(0xFFF4F5FA)
+private val TcMuted = Color(0xFFA5AEC2)
+private val TcAccent = Color(0xFFB66BFF)
+private val TcBlue = Color(0xFF38A9FF)
+private val TcGreen = Color(0xFF12C981)
+private val TcError = Color(0xFFFF626C)
+private val TcStroke = Color(0xFF343B53)
 
 private enum class TcScreen { ENROLLMENT, LIST, DETAIL }
 
@@ -91,38 +91,6 @@ fun TicketCenterScreen(
     var cancellingTicketId by remember { mutableStateOf<String?>(null) }
 
     var description by remember { mutableStateOf("") }
-    var attachments by remember { mutableStateOf<List<TicketApiClient.TicketAttachment>>(emptyList()) }
-    var pickerError by remember { mutableStateOf<String?>(null) }
-
-    val activity = context as ComponentActivity
-    val pickImage = rememberLauncherForActivityResult(GetContent()) { uri ->
-        pickerError = null
-        uri?.let {
-            val resolver = context.contentResolver
-            val contentType = resolver.getType(it) ?: mimeForExtension(it.lastPathSegment ?: "")
-            val fileName = it.lastPathSegment?.takeIf { it.isNotBlank() } ?: "gorsel"
-            runCatching {
-                resolver.openInputStream(it)?.use { input ->
-                    input.buffered().readBytes()
-                }
-            }.onSuccess { bytes ->
-                if (bytes.isEmpty()) pickerError = "Görsel boş."
-                else if (bytes.size > 2 * 1024 * 1024) pickerError = "Görsel çok büyük (maksimum 2 MiB)."
-                else if (attachments.size >= 4) pickerError = "En fazla 4 görsel eklenebilir."
-                else attachments = attachments + listOf(TicketApiClient.TicketAttachment(fileName, contentType, bytes))
-            }.onFailure { pickerError = "Görsel okunamadı: ${it.message ?: it.javaClass.simpleName}" }
-        }
-    }
-
-    fun mimeForExtension(path: String): String = when (val ext = path.substringAfterLast('.').lowercase()) {
-        "jpg", "jpeg" -> "image/jpeg"
-        "png" -> "image/png"
-        "webp" -> "image/webp"
-        "gif" -> "image/gif"
-        "bmp" -> "image/bmp"
-        else -> "application/octet-stream"
-    }
-
     var includeLogs by remember { mutableStateOf(true) }
     var creatingTicket by remember { mutableStateOf(false) }
     var ticketSubmitMessage by remember { mutableStateOf<String?>(null) }
@@ -248,17 +216,14 @@ fun TicketCenterScreen(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
-                Spacer(Modifier.weight(1f))
-                Text("v$appVersion", fontSize = 12.sp, color = TcMuted)
-            }
+            Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
             Spacer(Modifier.height(8.dp))
             Text("VM yapay zekâ bağlantısı", color = TcMuted, fontSize = 14.sp)
             Spacer(Modifier.height(22.dp))
             Surface(
-                color = TcSurface,
-                shape = RoundedCornerShape(14.dp),
+                color = TcPanel,
+                shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, TcStroke),
                 modifier = Modifier.fillMaxWidth().padding(4.dp)
             ) {
                 Column(Modifier.padding(18.dp)) {
@@ -284,7 +249,13 @@ fun TicketCenterScreen(
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
-                        textStyle = TextStyle(fontSize = 14.sp)
+                        textStyle = TextStyle(fontSize = 14.sp, color = TcInk),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = TcInk, unfocusedTextColor = TcInk,
+                            focusedBorderColor = TcAccent, unfocusedBorderColor = TcStroke,
+                            focusedLabelColor = TcAccent, unfocusedLabelColor = TcMuted,
+                            cursorColor = TcAccent
+                        )
                     )
                     if (connectionError != null) {
                         Text(
@@ -337,7 +308,9 @@ fun TicketCenterScreen(
                             )
                         },
                         enabled = !connecting && aiPassword.length >= 10,
-                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B42E8), disabledContainerColor = TcSurfaceAlt),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp).height(50.dp)
                     ) {
                         if (connecting) {
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
@@ -369,120 +342,109 @@ fun TicketCenterScreen(
 
     @Composable
     fun CountChip(label: String, count: Int, color: Color) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(color))
-            Spacer(Modifier.width(4.dp))
-            Text("$label $count", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = color)
+        Surface(
+            color = color.copy(alpha = 0.13f),
+            shape = RoundedCornerShape(14.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, color.copy(alpha = 0.55f)),
+            modifier = Modifier.weight(1f)
+        ) {
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(label, fontSize = 12.sp, color = color, fontWeight = FontWeight.SemiBold)
+                Text(count.toString(), fontSize = 24.sp, color = TcInk, fontWeight = FontWeight.Bold)
+            }
         }
     }
 
     @Composable
     fun StatusChip(status: String) {
         val color = Color(TicketStatus.color(status))
-        Box(modifier = Modifier.padding(end = 8.dp).clip(RoundedCornerShape(6.dp)).background(color)) {
-            Text(TicketStatus.label(status), fontSize = 10.sp, color = Color.White,
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+        Box(modifier = Modifier.clip(RoundedCornerShape(20.dp)).background(color.copy(alpha = 0.18f))
+            .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(20.dp))) {
+            Text(TicketStatus.label(status), fontSize = 11.sp, color = color,
+                fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
         }
     }
 
     @Composable
     fun TicketSection(title: String, content: @Composable () -> Unit) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Text(title, fontSize = 12.sp, color = TcMuted, modifier = Modifier.padding(bottom = 6.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TcInk)
+                Spacer(Modifier.weight(1f))
+                Text("›", fontSize = 22.sp, color = TcAccent)
+            }
+            Spacer(Modifier.height(8.dp))
             content()
-            Divider(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp))
         }
     }
 
     @Composable
     fun TicketRow(ticket: Ticket, onClick: () -> Unit) {
-        Row(
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
-            verticalAlignment = Alignment.CenterVertically
+        Surface(
+            color = TcSurface,
+            shape = RoundedCornerShape(15.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, TcStroke),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp).clickable(onClick = onClick)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(ticket.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
-                Text("Son güncelleme: ${ticket.updated_at ?: ticket.created_at ?: "-"}",
-                    fontSize = 11.sp, color = TcMuted)
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                StatusChip(ticket.status)
-                if (TicketStatus.isActive(ticket.status) && ticket.status != TicketStatus.NEEDS_USER) {
-                    TextButton(onClick = {
-                        if (cancellingTicketId == null) {
-                            cancellingTicketId = ticket.ticket_id
-                            client.cancel(ticket.ticket_id, callback = object : TicketApiClient.Callback<Unit> {
-                                override fun onSuccess(data: Unit) { cancellingTicketId = null; refreshLists() }
-                                override fun onFailure(error: TicketApiException) { cancellingTicketId = null; actionError = error.message }
-                            })
-                        }
-                    }, enabled = cancellingTicketId != ticket.ticket_id) {
-                        if (cancellingTicketId == ticket.ticket_id) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                        else Text("İPTAL ET", fontSize = 10.sp, color = TcError)
-                    }
+            Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+                        .background(if (TicketStatus.isActive(ticket.status)) TcBlue.copy(alpha = .15f) else TcAccent.copy(alpha = .15f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(if (TicketStatus.isActive(ticket.status)) "◌" else "✓",
+                        color = if (TicketStatus.isActive(ticket.status)) TcBlue else TcGreen, fontSize = 22.sp)
                 }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(ticket.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = TcInk, maxLines = 2)
+                    Text("Uygulama: ${ticket.app_version ?: "-"}  •  ${ticket.updated_at ?: ticket.created_at ?: "-"}",
+                        fontSize = 11.sp, color = TcMuted, maxLines = 1)
+                }
+                Text("›", fontSize = 26.sp, color = TcMuted, modifier = Modifier.padding(start = 8.dp))
             }
         }
-        Divider(modifier = Modifier.fillMaxWidth())
     }
 
     @Composable
     fun NewTicketCard() {
-        Surface(color = TcSurface, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(8.dp)) {
+        Surface(
+            color = TcPanel,
+            shape = RoundedCornerShape(18.dp),
+            border = androidx.compose.foundation.BorderStroke(1.dp, TcAccent.copy(alpha = .65f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Column(Modifier.padding(16.dp)) {
-                Text("Yeni tiket oluştur", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("✎", color = TcAccent, fontSize = 22.sp)
+                    Spacer(Modifier.width(9.dp))
+                    Text("Yeni Ticket Oluştur", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TcInk)
+                }
                 OutlinedTextField(
                     value = description,
                     onValueChange = { description = it },
-                    label = { Text("Açıklama (ne oldu?)") },
-                    minLines = 4,
-                    maxLines = 6,
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                    textStyle = TextStyle(fontSize = 13.sp)
+                    label = { Text("Açıklama (ne oldu? Sorun, hata veya istek...)") },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                    textStyle = TextStyle(fontSize = 14.sp, color = TcInk),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = TcInk, unfocusedTextColor = TcInk,
+                        focusedBorderColor = TcAccent, unfocusedBorderColor = TcStroke,
+                        focusedLabelColor = TcAccent, unfocusedLabelColor = TcMuted,
+                        cursorColor = TcAccent
+                    )
                 )
-                Row(modifier = Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = includeLogs, onCheckedChange = { includeLogs = it })
-                    Text("Wi-Fi tanılama loglarını ekle", fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
-                }
-                Row(modifier = Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(
-                        onClick = { pickImage.launch("image/*") },
-                        enabled = !creatingTicket && attachments.size < 4,
-                        modifier = Modifier.padding(top = 4.dp)
-                    ) {
-                        Text("RESİM EKLE (${attachments.size}/4)", fontSize = 12.sp)
-                    }
-                    if (attachments.isNotEmpty()) {
-                        Spacer(Modifier.width(8.dp))
-                        Button(onClick = { attachments = emptyList() }, modifier = Modifier.padding(top = 4.dp)) {
-                            Text("EKLERİ TEMİZLE", fontSize = 10.sp)
-                        }
-                    }
-                }
-                if (attachments.isNotEmpty()) {
-                    Row(modifier = Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        attachments.forEachIndexed { index, att ->
-                            Column {
-                                val bitmap = remember(att) {
-                                    runCatching {
-                                        BitmapFactory.decodeByteArray(att.bytes, 0, att.bytes.size)
-                                    }.getOrNull()?.asImageBitmap()
-                                }
-                                bitmap?.let {
-                                    Image(imageBitmap = it, contentDescription = att.fileName,
-                                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)))
-                                }
-                                Text(att.fileName, fontSize = 9.sp, color = TcMuted, maxLines = 1,
-                                    modifier = Modifier.width(52.dp))
-                                TextButton(onClick = { attachments = attachments.filterIndexed { i, _ -> i != index } }) {
-                                    Text("Kaldır", fontSize = 9.sp)
-                                }
-                            }
-                        }
-                    }
-                }
-                if (pickerError != null) {
-                    Text(pickerError!!, color = TcError, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                Row(modifier = Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = includeLogs,
+                        onCheckedChange = { includeLogs = it },
+                        colors = CheckboxDefaults.colors(checkedColor = TcAccent, uncheckedColor = TcMuted)
+                    )
+                    Text("Wi-Fi tanılama loglarını ekle", fontSize = 13.sp, color = TcInk,
+                        modifier = Modifier.padding(start = 6.dp))
+                    Spacer(Modifier.weight(1f))
+                    Text("ⓘ", color = TcMuted, fontSize = 17.sp)
                 }
                 Button(
                     onClick = {
@@ -493,80 +455,62 @@ fun TicketCenterScreen(
                         ticketSubmitMessage = null
                         diagnostics.record(
                             "ticket_create_tapped", "INFO", "Kullanıcı LOG + NOTU GÖNDER düğmesine bastı.",
-                            details = JSONObject()
-                                .put("noteChars", note.length)
-                                .put("includeLogs", includeLogs)
+                            details = JSONObject().put("noteChars", note.length).put("includeLogs", includeLogs)
                         )
                         val snapshot = runCatching {
                             if (includeLogs) diagnostics.exportJson(tvHost, savedTokenPresent, savedTokenRejected) else null
                         }.getOrElse { error ->
                             creatingTicket = false
                             actionError = "Tanılama kaydı hazırlanamadı: " + (error.message ?: error.javaClass.simpleName)
-                            diagnostics.record(
-                                "ticket_snapshot_failed", "ERROR", "Tiket için tanılama kaydı hazırlanamadı.",
-                                details = WifiDiagnostics.exceptionDetails(error)
-                            )
+                            diagnostics.record("ticket_snapshot_failed", "ERROR", "Tiket için tanılama kaydı hazırlanamadı.",
+                                details = WifiDiagnostics.exceptionDetails(error))
                             null
                         }
                         if (includeLogs && snapshot == null) {
                             creatingTicket = false
                         } else {
-                            diagnostics.record(
-                                "ticket_snapshot_ready", "INFO", "Tiket tanılama kaydı hazırlandı.",
-                                details = JSONObject()
-                                    .put("included", snapshot != null)
-                                    .put("snapshotBytes", snapshot?.toByteArray(Charsets.UTF_8)?.size ?: 0)
-                            )
-                            val createCallback = object : TicketApiClient.Callback<String> {
+                            diagnostics.record("ticket_snapshot_ready", "INFO", "Tiket tanılama kaydı hazırlandı.",
+                                details = JSONObject().put("included", snapshot != null)
+                                    .put("snapshotBytes", snapshot?.toByteArray(Charsets.UTF_8)?.size ?: 0))
+                            client.createTicket(note, snapshot, callback = object : TicketApiClient.Callback<String> {
                                 override fun onSuccess(data: String) {
                                     creatingTicket = false
                                     description = ""
-                                    attachments = emptyList()
-                                    ticketSubmitMessage = "Tiket oluşturuldu ve VM kuyruğuna alındı."
-                                    diagnostics.record(
-                                        "ticket_create_accepted", "INFO", "Sunucu tiket kaydını kabul etti ve kuyruğa aldı.",
-                                        details = JSONObject().put("ticketId", data)
-                                    )
+                                    ticketSubmitMessage = "Ticket oluşturuldu ve VM kuyruğuna alındı."
+                                    diagnostics.record("ticket_create_accepted", "INFO", "Sunucu tiket kaydını kabul etti ve kuyruğa aldı.",
+                                        details = JSONObject().put("ticketId", data))
                                     refreshLists()
                                 }
                                 override fun onFailure(error: TicketApiException) {
                                     creatingTicket = false
                                     actionError = error.message
                                     ticketSubmitMessage = null
-                                    diagnostics.record(
-                                        "ticket_create_failed", "ERROR", "Tiket oluşturma işlemi başarısız oldu.",
-                                        details = JSONObject()
-                                            .put("httpCode", error.httpCode ?: JSONObject.NULL)
+                                    diagnostics.record("ticket_create_failed", "ERROR", "Tiket oluşturma işlemi başarısız oldu.",
+                                        details = JSONObject().put("httpCode", error.httpCode ?: JSONObject.NULL)
                                             .put("errorType", error.javaClass.simpleName)
-                                            .put("errorMessage", error.message.take(180))
-                                    )
+                                            .put("errorMessage", error.message.take(180)))
                                 }
-                            }
-                            if (attachments.isNotEmpty()) {
-                                client.createTicketWithImages(note, snapshot ?: null, attachments, createCallback)
-                            } else {
-                                client.createTicket(note, snapshot ?: null, createCallback)
-                            }
+                            })
                         }
                     },
                     enabled = description.isNotBlank() && !creatingTicket,
-                    modifier = Modifier.padding(top = 12.dp).fillMaxWidth()
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B42E8), disabledContainerColor = TcSurfaceAlt),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.padding(top = 10.dp).fillMaxWidth().height(52.dp)
                 ) {
                     if (creatingTicket) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                         Spacer(Modifier.width(8.dp))
                         Text("GÖNDERİLİYOR…")
                     } else {
-                        Text("LOG + NOTU GÖNDER")
+                        Text("➤  LOG + NOTU GÖNDER", fontWeight = FontWeight.Bold)
                     }
                 }
                 if (ticketSubmitMessage != null) {
-                    Text(ticketSubmitMessage!!, fontSize = 11.sp, color = Color(0xFF16824A),
-                        modifier = Modifier.padding(top = 8.dp))
+                    Text(ticketSubmitMessage!!, fontSize = 12.sp, color = TcGreen, modifier = Modifier.padding(top = 8.dp))
                 }
                 if (actionError != null) {
-                    Text(actionError!!, fontSize = 11.sp, color = TcError,
-                        modifier = Modifier.padding(top = 8.dp))
+                    Text(actionError!!, fontSize = 12.sp, color = TcError, modifier = Modifier.padding(top = 8.dp))
                 }
             }
         }
@@ -608,16 +552,31 @@ fun TicketCenterScreen(
         val activeCount = activePage?.items?.count { TicketStatus.isActive(it.status) } ?: 0
         val resolvedCount = historyPage?.items?.count { it.status == TicketStatus.RESOLVED } ?: 0
         val unansweredCount = historyPage?.items?.count { it.status == TicketStatus.UNANSWERED || it.status == TicketStatus.FAILED } ?: 0
+        val connected = TicketDeviceKeys.isRegistered(context)
 
-        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text("‹", style = MaterialTheme.typography.titleLarge, color = TcAccent,
-                    modifier = Modifier.clickable(onClick = onBack))
-                Spacer(Modifier.width(8.dp))
-                Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
-                Spacer(Modifier.weight(1f))
-                TextButton(
-                    onClick = {
+        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("AI Hata Çözüm Merkezi", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = TcInk)
+                    Text("VM yapay zekâ destekli çözüm sistemi", fontSize = 12.sp, color = TcMuted)
+                }
+                Text("⚙", fontSize = 24.sp, color = TcMuted)
+            }
+            Spacer(Modifier.height(14.dp))
+            Surface(
+                color = TcPanel,
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, if (connected) TcGreen.copy(alpha = .55f) else TcError.copy(alpha = .6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (connected) "●" else "●", color = if (connected) TcGreen else TcError, fontSize = 22.sp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(if (connected) "AI Bağlantısı Aktif" else "AI bağlantısı kesildi", color = TcInk, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        Text("VM: hattrick-vm  •  Güvenli cihaz oturumu", color = TcMuted, fontSize = 11.sp)
+                    }
+                    TextButton(onClick = {
                         client.logoutAi(object : TicketApiClient.Callback<Unit> {
                             override fun onSuccess(data: Unit) {
                                 connectionError = null
@@ -630,45 +589,40 @@ fun TicketCenterScreen(
                                 screen = TcScreen.ENROLLMENT
                             }
                         })
-                    }
-                ) { Text("AI BAĞLANTISINI KES", fontSize = 8.sp, color = TcError) }
-                Text("v$appVersion", fontSize = 12.sp, color = TcMuted)
+                    }) { Text("⏻
+Bağlantıyı Kes", fontSize = 10.sp, color = TcAccent) }
+                }
             }
             Spacer(Modifier.height(12.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                CountChip("Aktif", activeCount, TcAccent)
-                CountChip("Çözüldü", resolvedCount, Color(0xFF20A879))
-                CountChip("Cevapsız", unansweredCount, Color(0xFFB3261E))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CountChip("Aktif", activeCount, TcBlue)
+                CountChip("Çözüldü", resolvedCount, TcGreen)
+                CountChip("Cevapsız", unansweredCount, TcError)
             }
             Spacer(Modifier.height(16.dp))
             NewTicketCard()
-            Spacer(Modifier.height(16.dp))
-            TicketSection("Aktif tiketler ($activeCount)") {
+            Spacer(Modifier.height(18.dp))
+            TicketSection("Aktif Ticketler ($activeCount)") {
                 val items = activePage?.items?.filter { TicketStatus.isActive(it.status) } ?: emptyList()
-                if (items.isEmpty()) Text("Aktif tiket yok", fontSize = 12.sp, color = TcMuted)
+                if (items.isEmpty()) Text("Aktif ticket yok", fontSize = 12.sp, color = TcMuted)
                 else items.forEach { ticket -> TicketRow(ticket) { openTicket(ticket) } }
             }
-            TicketSection("Geçmiş tiketler (${historyPage?.items?.size ?: 0})") {
+            Spacer(Modifier.height(10.dp))
+            TicketSection("Geçmiş Ticketler (${historyPage?.items?.size ?: 0})") {
                 val items = historyPage?.items ?: emptyList()
-                if (items.isEmpty()) Text("Geçmiş tiket yok", fontSize = 12.sp, color = TcMuted)
+                if (items.isEmpty()) Text("Geçmiş ticket yok", fontSize = 12.sp, color = TcMuted)
                 else items.forEach { ticket -> TicketRow(ticket) { openTicket(ticket) } }
             }
             if (listError != null) {
                 Text(listError!!, color = TcError, fontSize = 12.sp)
                 Button(onClick = { refreshLists() }) { Text("YENİDEN DENE") }
             }
-            if (actionError != null) {
-                Text(actionError!!, color = TcError, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-            }
             if (loadingLists && activePage == null && historyPage == null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CircularProgressIndicator(Modifier.height(24.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    CircularProgressIndicator(Modifier.size(24.dp), color = TcAccent)
                 }
             }
+            Spacer(Modifier.height(12.dp))
         }
     }
 
@@ -676,200 +630,166 @@ fun TicketCenterScreen(
     fun DetailScreen() {
         val currentDetail = detail ?: return
         val ticket = currentDetail.ticket
+        val attempts = currentDetail.attempts
+        val artifacts = currentDetail.artifacts
+        val hasCode = attempts.any { !it.commit_sha.isNullOrBlank() }
+        val hasBuild = artifacts.any { it.kind.contains("apk", true) || it.kind.contains("build", true) }
+        val hasSigned = artifacts.any { (it.metadata?.keys?.any { key -> key.contains("sign", true) } == true) || it.kind.contains("signed", true) }
+        val hasRelease = artifacts.any { (it.url?.contains("release", true) == true) || it.kind.contains("release", true) }
+        val steps = listOf("Kod güncellendi" to hasCode, "Build tamamlandı" to hasBuild, "İmzalandı" to hasSigned, "Yayınlandı" to hasRelease)
 
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp).verticalScroll(rememberScrollState())
-        ) {
-            Row(modifier = Modifier.fillMaxWidth()) {
-                Text("‹", style = MaterialTheme.typography.titleLarge, color = TcAccent,
-                    modifier = Modifier.clickable(onClick = { detail = null; screen = TcScreen.LIST }))
-                Spacer(Modifier.width(8.dp))
-                Text(ticket.title, style = MaterialTheme.typography.titleLarge, color = TcInk)
+        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("‹", fontSize = 28.sp, color = TcBlue, modifier = Modifier.clickable { detail = null; screen = TcScreen.LIST })
+                Spacer(Modifier.width(10.dp))
+                Text("Ticket Detayı", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TcInk, modifier = Modifier.weight(1f))
+                Text("⋮", fontSize = 24.sp, color = TcMuted)
             }
-            Text("Tiket ${ticket.ticket_id}", fontSize = 12.sp, color = TcMuted)
-            if (TicketStatus.isActive(ticket.status) && ticket.status != TicketStatus.NEEDS_USER) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = { doCancel() }, enabled = !detailLoading) { Text("İPTAL ET", color = TcError) }
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                StatusChip(ticket.status)
-                Text("Uygulama: ${ticket.app_version ?: "-"}", fontSize = 12.sp, color = TcMuted)
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("Oluşturma: ${ticket.created_at ?: "-"}", fontSize = 11.sp, color = TcMuted)
-                Text("Güncelleme: ${ticket.updated_at ?: "-"}", fontSize = 11.sp, color = TcMuted)
-            }
-            Spacer(Modifier.height(16.dp))
-
-            TicketDetailSection("Qoder mesajları ve yanıtları") {
-                val messages = currentDetail.messages.takeLast(4)
-                if (messages.isEmpty()) Text("Mesaj yok", fontSize = 12.sp, color = TcMuted)
-                else messages.forEach { msg ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text("${msg.sender}${msg.kind?.let { " ($it)" } ?: ""}",
-                                fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
-                            Text(msg.created_at ?: "-", fontSize = 10.sp, color = TcMuted)
+            Spacer(Modifier.height(12.dp))
+            Surface(color = TcPanel, shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, TcStroke), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(ticket.title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TcInk)
+                    Text("Ticket: ${ticket.ticket_id}", fontSize = 10.sp, color = TcMuted, modifier = Modifier.padding(top = 5.dp))
+                    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        StatusChip(ticket.status)
+                        Spacer(Modifier.width(10.dp))
+                        Text("Uygulama: ${ticket.app_version ?: "-"}", fontSize = 12.sp, color = TcMuted)
+                        Spacer(Modifier.weight(1f))
+                        if (TicketStatus.isActive(ticket.status) && ticket.status != TicketStatus.NEEDS_USER) {
+                            TextButton(onClick = { doCancel() }, enabled = !detailLoading) {
+                                Text("İPTAL ET", fontSize = 10.sp, color = TcError)
+                            }
                         }
-                        Text(msg.body, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
-                        Divider(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Oluşturma", fontSize = 10.sp, color = TcMuted)
+                            Text(ticket.created_at ?: "-", fontSize = 11.sp, color = TcInk)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("Güncelleme", fontSize = 10.sp, color = TcMuted)
+                            Text(ticket.updated_at ?: "-", fontSize = 11.sp, color = TcInk)
+                        }
                     }
                 }
             }
-
-            TicketDetailSection("Deneme geçmişi") {
-                val attempts = currentDetail.attempts
-                if (attempts.isEmpty()) Text("Deneme yok", fontSize = 12.sp, color = TcMuted)
-                else attempts.forEach { a ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Text("Deneme ${a.attempt_number} ${a.worker?.let { "($it)" } ?: ""}", fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold, color = TcInk)
-                            Text(TicketStatus.label(a.status), fontSize = 10.sp, color = Color(TicketStatus.color(a.status)))
-                        }
-                        val times = buildString { append(a.started_at ?: "-"); append(" → "); append(a.ended_at ?: "-") }
-                        Text(times, fontSize = 11.sp, color = TcMuted)
-                        if (!a.result.isNullOrBlank()) Text("Sonuç: ${a.result}", fontSize = 12.sp)
-                        val ids = buildString {
-                            if (!a.branch.isNullOrBlank()) append("Dal: ${a.branch} ")
-                            if (!a.commit_sha.isNullOrBlank()) append("Commit: ${a.commit_sha.take(12)}")
-                        }
-                        if (ids.isNotBlank()) Text(ids.trim(), fontSize = 11.sp, color = TcMuted)
-                        Divider(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                    }
-                }
-            }
-
-            TicketDetailSection("Ekinler ve yayın bilgisi") {
-                val artifacts = currentDetail.artifacts
-                if (artifacts.isEmpty()) Text("Ekin yok", fontSize = 12.sp, color = TcMuted)
-                else artifacts.forEach { art ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        if (art.kind == "image") {
-                            val meta = art.metadata ?: emptyMap()
-                            val imageId = meta["image_id"]?.toString().takeIf { it.isNotBlank() } ?: return@forEach
-                            val fileName = meta["filename"]?.toString().takeIf { it.isNotBlank() } ?: "görsel"
-                            val sizeBytes = (meta["size_bytes"] as? Int) ?: 0
-                            var imageBitmap by remember(imageId) { mutableStateOf<ImageBitmap?>(null) }
-                            var imageLoading by remember(imageId) { mutableStateOf(false) }
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Görsel", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
-                                Spacer(Modifier.weight(1f))
-                                Button(
-                                    onClick = {
-                                        if (imageBitmap == null && !imageLoading) {
-                                            imageLoading = true
-                                            client.ticketImage(ticket.ticket_id, imageId,
-                                                object : TicketApiClient.Callback<ByteArray> {
-                                                    override fun onSuccess(data: ByteArray) {
-                                                        imageLoading = false
-                                                        imageBitmap = runCatching {
-                                                            BitmapFactory.decodeByteArray(data, 0, data.size)
-                                                        }.getOrNull()?.asImageBitmap()
-                                                    }
-                                                    override fun onFailure(error: TicketApiException) {
-                                                        imageLoading = false
-                                                        actionError = error.message
-                                                    }
-                                                })
-                                        }
-                                    },
-                                    enabled = !imageLoading
-                                ) {
-                                    if (imageLoading) {
-                                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    } else {
-                                        Text(if (imageBitmap == null) "GÖRÜNTÜLE" else "GÖRÜNTÜLE")
-                                    }
+            Spacer(Modifier.height(12.dp))
+            Surface(color = TcPanel, shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, TcStroke), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("İşlem Akışı", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TcInk)
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        steps.forEachIndexed { index, step ->
+                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(Modifier.size(30.dp).clip(RoundedCornerShape(50))
+                                    .background(if (step.second) TcGreen.copy(alpha = .2f) else TcSurfaceAlt)
+                                    .border(1.dp, if (step.second) TcGreen else TcStroke, RoundedCornerShape(50)),
+                                    contentAlignment = Alignment.Center) {
+                                    Text(if (step.second) "✓" else (index + 1).toString(),
+                                        color = if (step.second) TcGreen else TcMuted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 }
-                            }
-                            Text("$fileName · ${(sizeBytes / 1024.0).roundToInt()} KiB", fontSize = 11.sp, color = TcMuted)
-                            imageBitmap?.let {
-                                Image(imageBitmap = it, contentDescription = fileName,
-                                    modifier = Modifier.size(140.dp).clip(RoundedCornerShape(8.dp))
-                                        .padding(top = 6.dp))
-                            }
-                        } else {
-                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(art.kind, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
-                                if (!art.url.isNullOrBlank()) Text(art.url, fontSize = 11.sp, color = TcMuted)
-                            }
-                            val ids = buildString {
-                                if (!art.commit_sha.isNullOrBlank()) append("commit: ${art.commit_sha.take(12)}  ")
-                                if (!art.apk_sha256.isNullOrBlank()) append("apk-sha256: ${art.apk_sha256.take(16)}")
-                            }
-                            if (ids.isNotBlank()) Text(ids.trim(), fontSize = 11.sp, color = TcMuted)
-                            (art.metadata ?: emptyMap()).forEach { (k, v) ->
-                                Text("$k: $v", fontSize = 11.sp, color = TcMuted)
+                                Spacer(Modifier.height(5.dp))
+                                Text(step.first, fontSize = 9.sp, color = if (step.second) TcGreen else TcMuted,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2)
                             }
                         }
-                        Divider(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                    }
+                    Text("Yalnızca sunucudan gelen build/imza/yayın kayıtları tamamlandı olarak gösterilir.",
+                        fontSize = 10.sp, color = TcMuted, modifier = Modifier.padding(top = 8.dp))
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Surface(color = TcPanel, shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, TcStroke), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("Mesajlar", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TcInk)
+                    Spacer(Modifier.height(8.dp))
+                    val messages = currentDetail.messages.takeLast(8)
+                    if (messages.isEmpty()) Text("Henüz mesaj yok", fontSize = 12.sp, color = TcMuted)
+                    else messages.forEach { msg ->
+                        val isAgent = msg.sender.contains("agent", true) || msg.sender.contains("qoder", true)
+                        Surface(color = if (isAgent) Color(0xFF28203D) else TcSurfaceAlt,
+                            shape = RoundedCornerShape(14.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isAgent) TcAccent.copy(alpha = .35f) else TcStroke),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+                            Column(Modifier.padding(12.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text("${msg.sender}${msg.kind?.let { " ($it)" } ?: ""}", fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold, color = TcInk)
+                                    Text(msg.created_at ?: "-", fontSize = 9.sp, color = TcMuted)
+                                }
+                                Text(msg.body, fontSize = 12.sp, color = TcInk, modifier = Modifier.padding(top = 6.dp))
+                            }
+                        }
                     }
                 }
             }
-
-            TicketDetailSection("Olay zaman çizelgesi") {
-                val events = (ticketEvents?.items ?: emptyList()).takeLast(4)
-                if (events.isEmpty()) Text("Olay yok", fontSize = 12.sp, color = TcMuted)
-                else events.forEach { ev ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically) {
-                            val type = ev.optString("type", ev.optString("event", "olay"))
-                            Text(type, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
-                            Text(ev.optString("created_at", ev.optString("timestamp", "-")),
-                                fontSize = 10.sp, color = TcMuted)
-                        }
+            Spacer(Modifier.height(12.dp))
+            Surface(color = TcPanel, shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, TcStroke), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("Teknik Bilgiler", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TcInk)
+                    Spacer(Modifier.height(8.dp))
+                    attempts.forEach { a ->
+                        Text("Deneme ${a.attempt_number} • ${TicketStatus.label(a.status)}", fontSize = 12.sp, color = TcInk, fontWeight = FontWeight.SemiBold)
+                        Text("Dal: ${a.branch ?: "-"}   Commit: ${a.commit_sha?.take(12) ?: "-"}", fontSize = 10.sp, color = TcMuted)
+                        if (!a.result.isNullOrBlank()) Text(a.result, fontSize = 11.sp, color = TcMuted)
+                        Spacer(Modifier.height(7.dp))
+                    }
+                    artifacts.forEach { art ->
+                        Text(art.kind, fontSize = 12.sp, color = TcInk, fontWeight = FontWeight.SemiBold)
+                        if (!art.url.isNullOrBlank()) Text(art.url, fontSize = 10.sp, color = TcBlue)
+                        if (!art.commit_sha.isNullOrBlank()) Text("Commit: ${art.commit_sha}", fontSize = 10.sp, color = TcMuted)
+                        if (!art.apk_sha256.isNullOrBlank()) Text("APK SHA-256: ${art.apk_sha256}", fontSize = 10.sp, color = TcMuted)
+                        (art.metadata ?: emptyMap()).forEach { (k, v) -> Text("$k: $v", fontSize = 10.sp, color = TcMuted) }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    if (attempts.isEmpty() && artifacts.isEmpty()) Text("Henüz build veya yayın kaydı yok.", fontSize = 12.sp, color = TcMuted)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Surface(color = TcPanel, shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, TcStroke), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp)) {
+                    Text("Olay Zaman Çizelgesi", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TcInk)
+                    val events = (ticketEvents?.items ?: emptyList()).takeLast(12)
+                    if (events.isEmpty()) Text("Olay yok", fontSize = 12.sp, color = TcMuted)
+                    else events.forEach { ev ->
+                        val type = ev.optString("type", ev.optString("event", "olay"))
                         val body = ev.optString("message", ev.optString("body", ""))
-                        if (body.isNotBlank()) Text(body, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
-                        Divider(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                        Text("• $type", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk,
+                            modifier = Modifier.padding(top = 8.dp))
+                        if (body.isNotBlank()) Text(body, fontSize = 11.sp, color = TcMuted)
+                        Text(ev.optString("created_at", ev.optString("timestamp", "-")), fontSize = 9.sp, color = TcMuted)
                     }
                 }
             }
-
-            Spacer(Modifier.height(16.dp))
-            when {
-                ticket.status == TicketStatus.NEEDS_USER ||
-                    ticket.status == TicketStatus.FAILED ||
-                    ticket.status == TicketStatus.UNANSWERED -> {
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        OutlinedTextField(
-                            value = replyNote,
-                            onValueChange = { replyNote = it },
-                            modifier = Modifier.weight(1f),
-                            label = { Text("Yeni mesaj") },
-                            minLines = 2,
-                            maxLines = 4
-                        )
-                        Button(onClick = { doReply() }, enabled = !replying) {
-                            if (replying) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            else Text(if (ticket.status == TicketStatus.NEEDS_USER) "YANITI GÖNDER" else "TEKRAR BAŞLAT")
-                        }
-                    }
+            Spacer(Modifier.height(12.dp))
+            if (ticket.status == TicketStatus.NEEDS_USER || ticket.status == TicketStatus.FAILED || ticket.status == TicketStatus.UNANSWERED) {
+                OutlinedTextField(
+                    value = replyNote, onValueChange = { replyNote = it },
+                    modifier = Modifier.fillMaxWidth(), label = { Text("Yeni mesaj") }, minLines = 2, maxLines = 4,
+                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TcInk, unfocusedTextColor = TcInk,
+                        focusedBorderColor = TcAccent, unfocusedBorderColor = TcStroke,
+                        focusedLabelColor = TcAccent, unfocusedLabelColor = TcMuted)
+                )
+                Button(onClick = { doReply() }, enabled = !replying,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B42E8)),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    if (replying) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                    else Text(if (ticket.status == TicketStatus.NEEDS_USER) "YANITI GÖNDER" else "TEKRAR BAŞLAT")
                 }
             }
-            if (actionError != null) {
-                Text(actionError!!, color = TcError, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
-            }
-            if (detailLoading) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CircularProgressIndicator(Modifier.height(24.dp))
-                }
-            }
+            if (actionError != null) Text(actionError!!, color = TcError, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+            if (detailLoading) LinearProgressIndicator(Modifier.fillMaxWidth(), color = TcAccent)
+            Spacer(Modifier.height(24.dp))
         }
     }
 
-    Column(modifier = modifier) {
+    Column(modifier = modifier.fillMaxSize().background(TcBg)) {
         when (screen) {
             TcScreen.ENROLLMENT -> EnrollmentScreen()
             TcScreen.LIST -> ListScreen()
