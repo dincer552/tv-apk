@@ -8,6 +8,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.bytes
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -18,7 +20,7 @@ import java.util.concurrent.TimeUnit
 
 const val TICKET_API_BASE_URL = "https://tickets.dinceryuksek.com"
 class TicketApiException(override val message: String, val httpCode: Int? = null, cause: Throwable? = null) : Exception(message, cause)
-private data class TicketHttpResponse(val code: Int, val message: String, val body: String)
+private data class TicketHttpResponse(val code: Int, val message: String, val body: String, val raw: ByteArray)
 data class DeviceApprovalLink(
     val requestId: String,
     val approvalUrl: String,
@@ -203,6 +205,72 @@ class TicketApiClient(
         )
     }
 
+    data class TicketAttachment(val fileName: String, val contentType: String, val bytes: ByteArray)
+
+    fun createTicketWithImages(note: String, logSnapshot: String?, attachments: List<TicketAttachment>, callback: Callback<String>) {
+        require(attachments.isNotEmpty())
+        val device = org.json.JSONObject()
+            .put("manufacturer", android.os.Build.MANUFACTURER)
+            .put("model", android.os.Build.MODEL)
+            .put("android_version", android.os.Build.VERSION.RELEASE)
+        val boundary = "TvRemote-${UUID.randomUUID()}"
+        val out = ByteArrayOutputStream()
+        fun part(name: String, value: String) {
+            out.write(("--$boundary\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(("Content-Disposition: form-data; name=\"$name\"\r\n\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(value.toByteArray(Charsets.UTF_8))
+            out.write("\r\n".toByteArray(Charsets.US_ASCII))
+        }
+        part("note", note)
+        part("app_version", appVersion())
+        part("device", device.toString())
+        logSnapshot?.takeIf { it.isNotBlank() }?.let { part("log_snapshot", it) }
+        for (att in attachments) {
+            out.write(("--$boundary\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(("Content-Disposition: form-data; name=\"image[]\"; filename=\"${att.fileName}\"\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(("Content-Type: ${att.contentType}\r\n\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(att.bytes)
+            out.write("\r\n".toByteArray(Charsets.US_ASCII))
+        }
+        out.write(("--$boundary--\r\n").toByteArray(Charsets.US_ASCII))
+        val body = out.toByteArray()
+        val contentType = "multipart/form-data; boundary=$boundary"
+        trace("ticket_images_prepared", "INFO", "Tiket + resim gönderim paketi hazırlandı.",
+            org.json.JSONObject()
+                .put("noteChars", note.length)
+                .put("logIncluded", logSnapshot != null)
+                .put("imageCount", attachments.size)
+                .put("payloadBytes", body.size)
+                .put("appVersion", appVersion()))
+        call("POST", "/v1/tickets", body, contentType = contentType,
+            extraHeaders = mapOf("Idempotency-Key" to UUID.randomUUID().toString()),
+            onResponse = { response ->
+                when (response.code) {
+                    200, 201, 202 -> {
+                        val json = runCatching { org.json.JSONObject(response.body) }.getOrNull()
+                        val id = json?.optJSONObject("ticket")?.optString("ticket_id")?.takeIf { it.isNotBlank() }
+                            ?: json?.optString("ticket_id")?.takeIf { it.isNotBlank() }
+                            ?: json?.optString("id")?.takeIf { it.isNotBlank() }
+                        if (id != null) callback.onSuccess(id)
+                        else callback.onFailure(TicketApiException("Sunucu tiket kimliğini döndürmedi.", response.code))
+                    }
+                    else -> callback.onFailure(httpError(response))
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun ticketImage(ticketId: String, imageId: String, callback: Callback<ByteArray>) {
+        call("GET", "/v1/tickets/$ticketId/images/$imageId", ByteArray(0),
+            onResponse = { response ->
+                if (response.code != 200) callback.onFailure(httpError(response))
+                else callback.onSuccess(response.raw)
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
     fun tickets(status: String, limit: Int = 100, callback: Callback<TicketPage>) {
         val safeStatus = if (status == "history") "history" else "active"
         val safeLimit = limit.coerceIn(1, 100)
@@ -278,6 +346,7 @@ class TicketApiClient(
         method: String,
         pathAndQuery: String,
         body: ByteArray,
+        contentType: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
         signed: Boolean = true,
         onResponse: (TicketHttpResponse) -> Unit,
@@ -295,9 +364,9 @@ class TicketApiClient(
                     .put("signed", signed))
             try {
                 val builder = Request.Builder().url("$TICKET_API_BASE_URL$pathAndQuery").header("Accept", "application/json")
-                val requestBody = if (method == "GET" || method == "HEAD") null else body.toRequestBody(jsonMediaType)
+                val requestBody = if (method == "GET" || method == "HEAD") null else body.toRequestBody((contentType ?: jsonMediaType).toMediaType())
                 builder.method(method, requestBody)
-                if (body.isNotEmpty()) builder.header("Content-Type", "application/json; charset=utf-8")
+                if (body.isNotEmpty()) builder.header("Content-Type", contentType ?: "application/json; charset=utf-8")
                 if (signed) {
                     val deviceId = TicketDeviceKeys.registeredDeviceId(context)
                         ?: throw TicketApiException("AI bağlantısı etkin değil. AI erişim parolanızla bağlanın.")
@@ -323,7 +392,8 @@ class TicketApiClient(
                             .put("httpCode", response.code)
                             .put("durationMs", elapsedMs)
                             .put("responseBytes", responseBody.toByteArray(Charsets.UTF_8).size))
-                    val copy = TicketHttpResponse(response.code, response.message, responseBody)
+                    val copy = TicketHttpResponse(response.code, response.message, responseBody,
+                        response.body?.bytes() ?: ByteArray(0))
                     if (signed && (copy.code == 401 || copy.code == 403)) TicketDeviceKeys.markUnregistered(context)
                     mainHandler.post { onResponse(copy) }
                 }

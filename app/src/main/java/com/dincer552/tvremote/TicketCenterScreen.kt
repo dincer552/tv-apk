@@ -2,8 +2,14 @@ package com.dincer552.tvremote
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.ComponentActivity
+import androidx.activity.result.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.GetContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,6 +19,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +89,39 @@ fun TicketCenterScreen(
     var replying by remember { mutableStateOf(false) }
     var actionError by remember { mutableStateOf<String?>(null) }
     var cancellingTicketId by remember { mutableStateOf<String?>(null) }
+
+    var description by remember { mutableStateOf("") }
+    var attachments by remember { mutableStateOf<List<TicketApiClient.TicketAttachment>>(emptyList()) }
+    var pickerError by remember { mutableStateOf<String?>(null) }
+
+    val activity = context as ComponentActivity
+    val pickImage = rememberLauncherForActivityResult(GetContent()) { uri ->
+        pickerError = null
+        uri?.let {
+            val resolver = context.contentResolver
+            val contentType = resolver.getType(it) ?: mimeForExtension(it.lastPathSegment ?: "")
+            val fileName = it.lastPathSegment?.takeIf { it.isNotBlank() } ?: "gorsel"
+            runCatching {
+                resolver.openInputStream(it)?.use { input ->
+                    input.buffered().readBytes()
+                }
+            }.onSuccess { bytes ->
+                if (bytes.isEmpty()) pickerError = "Görsel boş."
+                else if (bytes.size > 2 * 1024 * 1024) pickerError = "Görsel çok büyük (maksimum 2 MiB)."
+                else if (attachments.size >= 4) pickerError = "En fazla 4 görsel eklenebilir."
+                else attachments = attachments + listOf(TicketApiClient.TicketAttachment(fileName, contentType, bytes))
+            }.onFailure { pickerError = "Görsel okunamadı: ${it.message ?: it.javaClass.simpleName}" }
+        }
+    }
+
+    fun mimeForExtension(path: String): String = when (val ext = path.substringAfterLast('.').lowercase()) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "bmp" -> "image/bmp"
+        else -> "application/octet-stream"
+    }
 
     var description by remember { mutableStateOf("") }
     var includeLogs by remember { mutableStateOf(true) }
@@ -405,6 +445,46 @@ fun TicketCenterScreen(
                     Checkbox(checked = includeLogs, onCheckedChange = { includeLogs = it })
                     Text("Wi-Fi tanılama loglarını ekle", fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
                 }
+                Row(modifier = Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(
+                        onClick = { pickImage.launch("image/*") },
+                        enabled = !creatingTicket && attachments.size < 4,
+                        modifier = Modifier.padding(top = 4.dp)
+                    ) {
+                        Text("RESİM EKLE (${attachments.size}/4)", fontSize = 12.sp)
+                    }
+                    if (attachments.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { attachments = emptyList() }, modifier = Modifier.padding(top = 4.dp)) {
+                            Text("EKLERİ TEMİZLE", fontSize = 10.sp)
+                        }
+                    }
+                }
+                if (attachments.isNotEmpty()) {
+                    Row(modifier = Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        attachments.forEachIndexed { index, att ->
+                            Column {
+                                val bitmap = remember(att) {
+                                    runCatching {
+                                        BitmapFactory.decodeByteArray(att.bytes, 0, att.bytes.size)
+                                    }.getOrNull()?.asImageBitmap()
+                                }
+                                bitmap?.let {
+                                    Image(imageBitmap = it, contentDescription = att.fileName,
+                                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)))
+                                }
+                                Text(att.fileName, fontSize = 9.sp, color = TcMuted, maxLines = 1,
+                                    modifier = Modifier.width(52.dp))
+                                TextButton(onClick = { attachments = attachments.filterIndexed { i, _ -> i != index } }) {
+                                    Text("Kaldır", fontSize = 9.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (pickerError != null) {
+                    Text(pickerError!!, color = TcError, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+                }
                 Button(
                     onClick = {
                         if (creatingTicket) return@Button
@@ -438,33 +518,36 @@ fun TicketCenterScreen(
                                     .put("included", snapshot != null)
                                     .put("snapshotBytes", snapshot?.toByteArray(Charsets.UTF_8)?.size ?: 0)
                             )
-                            client.createTicket(
-                                note, snapshot,
-                                callback = object : TicketApiClient.Callback<String> {
-                                    override fun onSuccess(data: String) {
-                                        creatingTicket = false
-                                        description = ""
-                                        ticketSubmitMessage = "Tiket oluşturuldu ve VM kuyruğuna alındı."
-                                        diagnostics.record(
-                                            "ticket_create_accepted", "INFO", "Sunucu tiket kaydını kabul etti ve kuyruğa aldı.",
-                                            details = JSONObject().put("ticketId", data)
-                                        )
-                                        refreshLists()
-                                    }
-                                    override fun onFailure(error: TicketApiException) {
-                                        creatingTicket = false
-                                        actionError = error.message
-                                        ticketSubmitMessage = null
-                                        diagnostics.record(
-                                            "ticket_create_failed", "ERROR", "Tiket oluşturma işlemi başarısız oldu.",
-                                            details = JSONObject()
-                                                .put("httpCode", error.httpCode ?: JSONObject.NULL)
-                                                .put("errorType", error.javaClass.simpleName)
-                                                .put("errorMessage", error.message.take(180))
-                                        )
-                                    }
+                            val createCallback = object : TicketApiClient.Callback<String> {
+                                override fun onSuccess(data: String) {
+                                    creatingTicket = false
+                                    description = ""
+                                    attachments = emptyList()
+                                    ticketSubmitMessage = "Tiket oluşturuldu ve VM kuyruğuna alındı."
+                                    diagnostics.record(
+                                        "ticket_create_accepted", "INFO", "Sunucu tiket kaydını kabul etti ve kuyruğa aldı.",
+                                        details = JSONObject().put("ticketId", data)
+                                    )
+                                    refreshLists()
                                 }
-                            )
+                                override fun onFailure(error: TicketApiException) {
+                                    creatingTicket = false
+                                    actionError = error.message
+                                    ticketSubmitMessage = null
+                                    diagnostics.record(
+                                        "ticket_create_failed", "ERROR", "Tiket oluşturma işlemi başarısız oldu.",
+                                        details = JSONObject()
+                                            .put("httpCode", error.httpCode ?: JSONObject.NULL)
+                                            .put("errorType", error.javaClass.simpleName)
+                                            .put("errorMessage", error.message.take(180))
+                                    )
+                                }
+                            }
+                            if (attachments.isNotEmpty()) {
+                                client.createTicketWithImages(note, snapshot ?: null, attachments, createCallback)
+                            } else {
+                                client.createTicket(note, snapshot ?: null, createCallback)
+                            }
                         }
                     },
                     enabled = description.isNotBlank() && !creatingTicket,
@@ -669,17 +752,63 @@ fun TicketCenterScreen(
                 if (artifacts.isEmpty()) Text("Ekin yok", fontSize = 12.sp, color = TcMuted)
                 else artifacts.forEach { art ->
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(art.kind, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
-                            if (!art.url.isNullOrBlank()) Text(art.url, fontSize = 11.sp, color = TcMuted)
-                        }
-                        val ids = buildString {
-                            if (!art.commit_sha.isNullOrBlank()) append("commit: ${art.commit_sha.take(12)}  ")
-                            if (!art.apk_sha256.isNullOrBlank()) append("apk-sha256: ${art.apk_sha256.take(16)}")
-                        }
-                        if (ids.isNotBlank()) Text(ids.trim(), fontSize = 11.sp, color = TcMuted)
-                        (art.metadata ?: emptyMap()).forEach { (k, v) ->
-                            Text("$k: $v", fontSize = 11.sp, color = TcMuted)
+                        if (art.kind == "image") {
+                            val meta = art.metadata ?: emptyMap()
+                            val imageId = meta["image_id"]?.toString().takeIf { it.isNotBlank() } ?: return@forEach
+                            val fileName = meta["filename"]?.toString().takeIf { it.isNotBlank() } ?: "görsel"
+                            val sizeBytes = (meta["size_bytes"] as? Int) ?: 0
+                            var imageBitmap by remember(imageId) { mutableStateOf<ImageBitmap?>(null) }
+                            var imageLoading by remember(imageId) { mutableStateOf(false) }
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Görsel", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
+                                Spacer(Modifier.weight(1f))
+                                Button(
+                                    onClick = {
+                                        if (imageBitmap == null && !imageLoading) {
+                                            imageLoading = true
+                                            client.ticketImage(ticket.ticket_id, imageId,
+                                                object : TicketApiClient.Callback<ByteArray> {
+                                                    override fun onSuccess(data: ByteArray) {
+                                                        imageLoading = false
+                                                        imageBitmap = runCatching {
+                                                            BitmapFactory.decodeByteArray(data, 0, data.size)
+                                                        }.getOrNull()?.asImageBitmap()
+                                                    }
+                                                    override fun onFailure(error: TicketApiException) {
+                                                        imageLoading = false
+                                                        actionError = error.message
+                                                    }
+                                                })
+                                        }
+                                    },
+                                    enabled = !imageLoading
+                                ) {
+                                    if (imageLoading) {
+                                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Text(if (imageBitmap == null) "GÖRÜNTÜLE" else "GÖRÜNTÜLE")
+                                    }
+                                }
+                            }
+                            Text("$fileName · ${(sizeBytes / 1024.0).roundToInt()} KiB", fontSize = 11.sp, color = TcMuted)
+                            imageBitmap?.let {
+                                Image(imageBitmap = it, contentDescription = fileName,
+                                    modifier = Modifier.size(140.dp).clip(RoundedCornerShape(8.dp))
+                                        .padding(top = 6.dp))
+                            }
+                        } else {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(art.kind, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
+                                if (!art.url.isNullOrBlank()) Text(art.url, fontSize = 11.sp, color = TcMuted)
+                            }
+                            val ids = buildString {
+                                if (!art.commit_sha.isNullOrBlank()) append("commit: ${art.commit_sha.take(12)}  ")
+                                if (!art.apk_sha256.isNullOrBlank()) append("apk-sha256: ${art.apk_sha256.take(16)}")
+                            }
+                            if (ids.isNotBlank()) Text(ids.trim(), fontSize = 11.sp, color = TcMuted)
+                            (art.metadata ?: emptyMap()).forEach { (k, v) ->
+                                Text("$k: $v", fontSize = 11.sp, color = TcMuted)
+                            }
                         }
                         Divider(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
                     }

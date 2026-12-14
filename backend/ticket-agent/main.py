@@ -13,6 +13,10 @@ HOST=os.environ.get("TV_TICKET_HOST","127.0.0.1")
 PORT=int(os.environ.get("TV_TICKET_PORT","8790"))
 MAX_BODY=1_048_576
 MAX_LOG=430_000
+MAX_TICKET_BODY=6*1024*1024
+MAX_IMAGE_BYTES=2*1024*1024
+MAX_IMAGES=4
+IMAGE_CONTENT_TYPES=("image/jpeg","image/png","image/webp","image/gif","image/bmp")
 ACTIVE={"queued","running","needs_user","validating"}
 HISTORY={"resolved","unanswered","failed","cancelled"}
 ALL=ACTIVE|HISTORY
@@ -156,7 +160,7 @@ def openapi():
  return {"openapi":"3.0.3","info":{"title":"TV Ticket Agent API","version":"1.0.0","description":"Persistent ticket API with a VM-side Qoder worker."},
   "servers":[{"url":"https://tickets.dinceryuksek.com","description":"HTTPS reverse proxy; device signature covers the full external request path"}],
   "components":{"securitySchemes":{"deviceId":{"type":"apiKey","in":"header","name":"X-Device-ID"},"timestamp":{"type":"apiKey","in":"header","name":"X-Device-Timestamp"},"nonce":{"type":"apiKey","in":"header","name":"X-Device-Nonce"},"signature":{"type":"apiKey","in":"header","name":"X-Device-Signature"}},
-   "schemas":{"CreateTicket":{"type":"object","required":["note","app_version"],"properties":{"note":{"type":"string","maxLength":8000},"app_version":{"type":"string","maxLength":100},"device":{"type":"object"},"log_snapshot":{"type":"string","maxLength":430000},"created_at_client":{"type":"string","format":"date-time"}}}}},
+   "schemas":{"CreateTicket":{"type":"object","required":["note","app_version"],"properties":{"note":{"type":"string","maxLength":8000},"app_version":{"type":"string","maxLength":100},"device":{"type":"object"},"log_snapshot":{"type":"string","maxLength":430000},"created_at_client":{"type":"string","format":"date-time"},"images":{"type":"array","description":"Up to 4 images (PNG/JPEG/WebP/GIF, max 2 MiB each), attached as multipart form fields named image[]"}}}}},
   "security":[{"deviceId":[],"timestamp":[],"nonce":[],"signature":[]}],
   "paths":{
    "/v1/ai/status":{"get":{"security":[],"responses":{"200":{"description":"AI gateway configured status"}}}},
@@ -165,8 +169,9 @@ def openapi():
    "/v1/health":{"get":{"security":[],"responses":{"200":{"description":"API and worker health"}}}},
    "/v1/ready":{"get":{"security":[],"responses":{"200":{"description":"Database ready"},"503":{"description":"Database unavailable"}}}},
    "/openapi.json":{"get":{"security":[],"responses":{"200":{"description":"OpenAPI 3.0.3"}}}},
-   "/v1/tickets":{"post":{"parameters":[{"in":"header","name":"Idempotency-Key","required":True,"schema":{"type":"string"}}],"requestBody":{"required":True,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateTicket"}}}},"responses":{"201":{"description":"Created"},"200":{"description":"Idempotent replay"},"401":{"description":"Unauthorized"},"409":{"description":"Idempotency conflict"}}},"get":{"parameters":[{"in":"query","name":"status","schema":{"type":"string","enum":["active","history","queued","running","needs_user","validating","resolved","unanswered","failed","cancelled"]}},{"in":"query","name":"limit","schema":{"type":"integer","maximum":100}},{"in":"query","name":"offset","schema":{"type":"integer"}}],"responses":{"200":{"description":"Paginated own tickets"}}}},
+   "/v1/tickets":{"post":{"parameters":[{"in":"header","name":"Idempotency-Key","required":True,"schema":{"type":"string"}}],"requestBody":{"required":True,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/CreateTicket"}},"multipart/form-data":{"schema":{"$ref":"#/components/schemas/CreateTicket"}}}}},"responses":{"201":{"description":"Created"},"200":{"description":"Idempotent replay"},"401":{"description":"Unauthorized"},"409":{"description":"Idempotency conflict"}}},"get":{"parameters":[{"in":"query","name":"status","schema":{"type":"string","enum":["active","history","queued","running","needs_user","validating","resolved","unanswered","failed","cancelled"]}},{"in":"query","name":"limit","schema":{"type":"integer","maximum":100}},{"in":"query","name":"offset","schema":{"type":"integer"}}],"responses":{"200":{"description":"Paginated own tickets"}}},
    "/v1/tickets/{id}":{"get":{"parameters":[{"in":"path","name":"id","required":True,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"Ticket and histories"},"404":{"description":"Not found"}}}},
+   "/v1/tickets/{id}/images/{image_id}":{"get":{"parameters":[{"in":"path","name":"id","required":True,"schema":{"type":"string","format":"uuid"}},{"in":"path","name":"image_id","required":True,"schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"Image binary"},"404":{"description":"Not found"}}}},
    "/v1/tickets/{id}/reply":{"post":{"parameters":[{"in":"path","name":"id","required":True,"schema":{"type":"string"}},{"in":"header","name":"Idempotency-Key","required":True,"schema":{"type":"string"}}],"requestBody":{"required":True,"content":{"application/json":{"schema":{"type":"object","required":["note"],"properties":{"note":{"type":"string","maxLength":8000}}}}}},"responses":{"202":{"description":"Reply saved and new attempt queued"}}}},
    "/v1/tickets/{id}/cancel":{"post":{"parameters":[{"in":"path","name":"id","required":True,"schema":{"type":"string"}}],"responses":{"200":{"description":"Cancellation recorded"}}}},
    "/v1/tickets/{id}/events":{"get":{"parameters":[{"in":"path","name":"id","required":True,"schema":{"type":"string"}},{"in":"query","name":"after","schema":{"type":"integer","default":0}},{"in":"query","name":"limit","schema":{"type":"integer","maximum":500}}],"responses":{"200":{"description":"Incremental ticket events"}}}}
@@ -179,11 +184,44 @@ class Handler(BaseHTTPRequestHandler):
  def out(self,status,obj):
   b=json.dumps(obj,ensure_ascii=False,separators=(",",":")).encode()
   self.send_response(status); self.send_header("Content-Type","application/json; charset=utf-8"); self.send_header("Content-Length",str(len(b))); self.send_header("Cache-Control","no-store"); self.send_header("X-Content-Type-Options","nosniff"); self.end_headers(); self.wfile.write(b)
- def body(self):
+ def body(self,max_bytes=MAX_BODY):
   n=self.headers.get("Content-Length","")
   if not n.isdigit(): raise ApiError(411,"content_length_required","Content-Length required")
-  if int(n)>1_048_576: raise ApiError(413,"request_too_large","Maximum request size is 1 MiB")
+  if int(n)>max_bytes: raise ApiError(413,"request_too_large","Maximum request size is %d bytes"%max_bytes)
   return self.rfile.read(int(n))
+ def parse_multipart(content_type,raw):
+  m=re.match(r"^multipart/form-data\s*;\s*boundary=([^\s;]+)",content_type or "",re.I)
+  if not m: raise ApiError(400,"invalid_content_type","multipart/form-data boundary required")
+  boundary=m.group(1)
+  if boundary.startswith('"') and boundary.endswith('"') and len(boundary)>=2: boundary=boundary[1:-1]
+  delimiter=b"--"+boundary.encode("utf-8")
+  fields={}; files=[]
+  for part in raw.split(b"\r\n"+delimiter):
+   if not part.strip(): continue
+   if part.startswith(delimiter+b"--"): continue
+   if part.startswith(delimiter+b"\r\n"): part=part[len(delimiter)+2:]
+   elif part.startswith(delimiter+b"\n"): part=part[len(delimiter)+1:]
+   header_end=part.find(b"\r\n\r\n")
+   if header_end<0: continue
+   hdrs=part[:header_end].decode("utf-8","replace")
+   payload=part[header_end+4:]
+   if payload.endswith(b"\r\n"): payload=payload[:-2]
+   disposition=""
+   for line in hdrs.split("\r\n"):
+    if line.lower().startswith("content-disposition:"): disposition=line[len("content-disposition:"):].strip()
+   params={}
+   for token in disposition.split(";"):
+    token=token.strip()
+    if "=" in token:
+     k,v=token.split("=",1); params[k.lower()]=v.strip().strip('"')
+   name=params.get("name",""); filename=params.get("filename","")
+   if filename:
+    ctype=""
+    for line in hdrs.split("\r\n"):
+     if line.lower().startswith("content-type:"): ctype=line[len("content-type:"):].strip()
+    files.append({"name":name,"filename":filename,"content_type":ctype,"payload":payload})
+   else: fields.setdefault(name,payload.decode("utf-8","replace"))
+  return fields,files
  def do_GET(self):
   path=urlsplit(self.path)
   try:
@@ -202,6 +240,12 @@ class Handler(BaseHTTPRequestHandler):
    did=auth(self,b"","tickets:read")
    c=db()
    try:
+    m=re.fullmatch(r"/v1/tickets/([0-9a-fA-F-]{36})/images/([0-9a-fA-F-]{36})",path.path)
+    if m:
+     tid,iid=m.groups(); owned(c,tid,did)
+     row=c.execute("SELECT content_type,size_bytes,data FROM ticket_images WHERE image_id=? AND ticket_id=?",(iid,tid)).fetchone()
+     if not row: return self.out(404,{"error":{"code":"not_found","message":"Image not found"}})
+     self.send_response(200); self.send_header("Content-Type",row["content_type"]); self.send_header("Content-Length",str(row["size_bytes"])); self.send_header("Cache-Control","no-store"); self.send_header("X-Content-Type-Options","nosniff"); self.end_headers(); self.wfile.write(row["data"]); return
     if path.path=="/v1/tickets":
      q=parse_qs(path.query); limit=min(max(int(q.get("limit",["50"])[0]),1),100); offset=max(0,int(q.get("offset",["0"])[0])); status=q.get("status",[""])[0]
      where=["device_id=?"]; args=[did]
@@ -259,7 +303,10 @@ class Handler(BaseHTTPRequestHandler):
     ai_gateway.revoke_session(token,did)
     return self.out(200,{"ok":True})
    scope=("tickets:create" if p.path=="/v1/tickets" else "tickets:reply" if p.path.endswith("/reply") else "tickets:cancel" if p.path.endswith("/cancel") else "tickets:read")
-   did=auth(self,b,scope); data=parse_body(b)
+   did=auth(self,b,scope)
+   if p.path=="/v1/tickets" and (self.headers.get("Content-Type") or "").lower().startswith("multipart/form-data"):
+    fields,files=parse_multipart(self.headers.get("Content-Type"),b); return self.create(did,b,{},fields,files)
+   data=parse_body(b)
    if p.path=="/v1/tickets": return self.create(did,b,data)
    m=re.fullmatch(r"/v1/tickets/([0-9a-fA-F-]{36})/(reply|cancel)",p.path)
    if not m: return self.out(404,{"error":{"code":"not_found","message":"Route not found"}})
@@ -268,13 +315,18 @@ class Handler(BaseHTTPRequestHandler):
   except ApiError as e: self.out(e.status,{"error":{"code":e.code,"message":e.message}})
   except (ValueError,sqlite3.Error): self.out(400,{"error":{"code":"invalid_request","message":"Invalid JSON or request"}})
   except Exception: logger.exception("POST handler failure"); self.out(500,{"error":{"code":"internal_error","message":"Internal server error"}})
- def create(self,did,raw,data):
-  note=data.get("note"); app=data.get("app_version"); snap=data.get("log_snapshot","")
+ def create(self,did,raw,data,fields=None,files=None):
+  src=fields if fields is not None else data
+  note=src.get("note"); app=src.get("app_version"); snap=src.get("log_snapshot","")
   if not isinstance(note,str) or not note.strip() or len(note)>8000: raise ApiError(400,"invalid_note","note is required, max 8000 characters")
   if not isinstance(app,str) or not app or len(app)>100: raise ApiError(400,"invalid_app_version","app_version is required")
   if isinstance(snap,(dict,list)): snap=json.dumps(snap,ensure_ascii=False)
   if not isinstance(snap,str) or len(snap)>MAX_LOG: raise ApiError(413,"log_snapshot_too_large","log_snapshot max is 430000 characters")
-  dev=redact(data.get("device",{}))
+  dev=src.get("device",{})
+  if isinstance(dev,str):
+   try: dev=json.loads(dev)
+   except Exception: dev={}
+  dev=redact(dev)
   if not isinstance(dev,dict): raise ApiError(400,"invalid_device","device must be object")
   idem=self.headers.get("Idempotency-Key","")
   if not idem or len(idem)>200: raise ApiError(400,"idempotency_key_required","Idempotency-Key required")
@@ -294,8 +346,19 @@ class Handler(BaseHTTPRequestHandler):
    if snap: c.execute("INSERT INTO ticket_messages VALUES(?,?,?,?,?,?)",(str(uuid.uuid4()),tid,"user","diagnostic_snapshot",redact(snap),created))
    c.execute("INSERT INTO ticket_attempts(attempt_id,ticket_id,attempt_number,status,created_at) VALUES(?,?,1,'queued',?)",(aid,tid,created))
    add_event(c,tid,"ticket_queued","Ticket accepted and queued for the VM worker",aid,payload={"app_version":app})
+   images=[]
+   for f in files or []:
+    if len(images)>=MAX_IMAGES: break
+    name=f.get("filename"); ctype=f.get("content_type"); blob=f.get("data")
+    if not isinstance(name,str) or not name: continue
+    if ctype not in IMAGE_CONTENT_TYPES: raise ApiError(415,"unsupported_image_type","Only PNG, JPEG, WebP and GIF images are accepted")
+    if not isinstance(blob,(bytes,bytearray)) or len(blob)>MAX_IMAGE_BYTES: raise ApiError(413,"image_too_large","Image max size is 2 MiB")
+    iid=str(uuid.uuid4())
+    c.execute("INSERT INTO ticket_images(image_id,ticket_id,attempt_id,filename,content_type,sha256,size_bytes,data,created_at) VALUES(?,?,?,?,?,?,?,?,?)",(iid,tid,aid,name,ctype,hashlib.sha256(bytes(blob)).hexdigest(),len(blob),bytes(blob),created))
+    c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,url,metadata_json,created_at) VALUES(?,?,?,'image',NULL,?,?)",(str(uuid.uuid4()),tid,aid,json.dumps({"image_id":iid,"filename":name,"content_type":ctype,"size_bytes":len(blob)},ensure_ascii=False),created))
+    images.append({"image_id":iid,"ticket_id":tid,"filename":name,"content_type":ctype,"size_bytes":len(blob),"created_at":created})
    c.execute("COMMIT")
-   return self.out(201,{"ticket":{"ticket_id":tid,"title":title,"status":"queued","app_version":app,"created_at":created},"attempt_id":aid,"worker_enabled":worker_alive()})
+   return self.out(201,{"ticket":{"ticket_id":tid,"title":title,"status":"queued","app_version":app,"created_at":created},"attempt_id":aid,"images":images,"worker_enabled":worker_alive()})
   except Exception:
    if c.in_transaction: c.execute("ROLLBACK")
    raise
