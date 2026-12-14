@@ -293,7 +293,7 @@ fun TicketCenterScreen(
                                 }
                             )
                         },
-                        enabled = !connecting && aiPassword.length >= 14,
+                        enabled = !connecting && aiPassword.length >= 10,
                         modifier = Modifier.fillMaxWidth().padding(top = 16.dp)
                     ) {
                         if (connecting) {
