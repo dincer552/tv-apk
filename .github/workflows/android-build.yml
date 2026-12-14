@@ -1,7 +1,9 @@
 name: TV Remote Android Build
 on:
-  # All authorized AI tools and maintainers commit directly to main.
-  # A main push is the single automatic build/sign/release trigger.
+  # Validate every proposed change before a human-approved merge.
+  pull_request:
+    branches: ["main"]
+  # Only main pushes (after merge) or an explicit dispatch may sign and publish.
   push:
     branches: ["main"]
   workflow_dispatch:
