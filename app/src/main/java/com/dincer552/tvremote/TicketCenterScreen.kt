@@ -209,7 +209,11 @@ fun TicketCenterScreen(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Text("AI Hata Çözüm Merkezi", style = MaterialTheme.typography.titleLarge, color = TcInk)
+                Spacer(Modifier.weight(1f))
+                Text("v$appVersion", fontSize = 12.sp, color = TcMuted)
+            }
             Spacer(Modifier.height(8.dp))
             Text("VM yapay zekâ bağlantısı", color = TcMuted, fontSize = 14.sp)
             Spacer(Modifier.height(22.dp))
