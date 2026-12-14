@@ -363,7 +363,7 @@ class TicketApiClient(
                     .put("signed", signed))
             try {
                 val builder = Request.Builder().url("$TICKET_API_BASE_URL$pathAndQuery").header("Accept", "application/json")
-                val requestBody = if (method == "GET" || method == "HEAD") null else body.toRequestBody((contentType ?: jsonMediaType).toMediaType())
+                val requestBody = if (method == "GET" || method == "HEAD") null else body.toRequestBody((contentType?.toMediaType() ?: jsonMediaType))
                 builder.method(method, requestBody)
                 if (body.isNotEmpty()) builder.header("Content-Type", contentType ?: "application/json; charset=utf-8")
                 if (signed) {
