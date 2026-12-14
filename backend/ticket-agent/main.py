@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+import portal_auth
 
 ROOT=Path(__file__).resolve().parent
 DB=Path(os.environ.get("TV_TICKET_DB","/var/lib/tv-ticket-agent/tickets.sqlite3"))
@@ -108,9 +109,12 @@ def auth(h,body,required_scope):
  if abs(int(time.time())-int(ts))>300: raise ApiError(401,"signature_expired","Timestamp outside allowed window")
  c=db()
  try:
-  r=c.execute("SELECT public_key_pem,revoked_at,permissions_json FROM ticket_devices WHERE device_id=?",(did,)).fetchone()
+  r=c.execute("SELECT d.public_key_pem,d.revoked_at,d.permissions_json,d.account_id,a.status AS account_status "
+               "FROM ticket_devices d LEFT JOIN portal_accounts a ON a.user_id=d.account_id WHERE d.device_id=?",(did,)).fetchone()
  finally: c.close()
  if not r or r["revoked_at"]: raise ApiError(401,"device_not_authorized","Device is not active")
+ if r["account_id"] and r["account_status"]!="approved":
+  raise ApiError(403,"account_not_approved","Device owner's account is not approved")
  digest=hashlib.sha256(body).hexdigest()
  canonical_path=h.headers.get("X-Original-URI",h.path)
  canonical=f"{h.command.upper()}\n{canonical_path}\n{ts}\n{nonce}\n{digest}".encode()
@@ -153,7 +157,19 @@ def openapi():
    "schemas":{"CreateTicket":{"type":"object","required":["note","app_version"],"properties":{"note":{"type":"string","maxLength":8000},"app_version":{"type":"string","maxLength":100},"device":{"type":"object"},"log_snapshot":{"type":"string","maxLength":430000},"created_at_client":{"type":"string","format":"date-time"}}}}},
   "security":[{"deviceId":[],"timestamp":[],"nonce":[],"signature":[]}],
   "paths":{
-   "/v1/devices/enroll":{"post":{"security":[],"requestBody":{"required":True,"content":{"application/json":{"schema":{"type":"object","required":["device_id","public_key_pem","enrollment_code"],"properties":{"device_id":{"type":"string","format":"uuid"},"label":{"type":"string"},"public_key_pem":{"type":"string"},"enrollment_code":{"type":"string"}}}}}},"responses":{"201":{"description":"Device enrolled"},"401":{"description":"Enrollment code rejected"}}}},
+   "/v1/devices/enroll":{"post":{"deprecated":True,"description":"Legacy compatibility for already-issued, unexpired enrollment codes only. New enrollment uses browser account approval.","responses":{"201":{"description":"Legacy device enrolled"},"401":{"description":"No valid previously issued code"}}}},
+   "/v1/device-links":{"post":{"security":[],"requestBody":{"required":True,"content":{"application/json":{"schema":{"type":"object","required":["device_id","label","public_key_pem","poll_secret"],"properties":{"device_id":{"type":"string","format":"uuid"},"label":{"type":"string"},"public_key_pem":{"type":"string"},"poll_secret":{"type":"string"}}}}}},"responses":{"201":{"description":"Browser approval URL created"}}}},
+   "/v1/device-links/{id}/status":{"get":{"security":[],"parameters":[{"in":"path","name":"id","required":True,"schema":{"type":"string","format":"uuid"}},{"in":"header","name":"X-Device-Link-Secret","required":True,"schema":{"type":"string"}}],"responses":{"200":{"description":"pending, approved, rejected or expired"}}}},
+   "/v1/portal/session":{"get":{"security":[],"responses":{"200":{"description":"Current browser account session and CSRF token"}}}},
+   "/v1/portal/register":{"post":{"security":[],"responses":{"201":{"description":"Account created; admin approval required"}}}},
+   "/v1/portal/login":{"post":{"security":[],"responses":{"200":{"description":"Browser session created"}}}},
+   "/v1/portal/logout":{"post":{"security":[],"responses":{"200":{"description":"Browser session revoked"}}}},
+   "/v1/portal/password":{"post":{"security":[],"responses":{"200":{"description":"Password changed"}}}},
+   "/v1/portal/password-reset/request":{"post":{"security":[],"responses":{"200":{"description":"Password reset email requested"}}}},
+   "/v1/portal/password-reset/confirm":{"post":{"security":[],"responses":{"200":{"description":"Password reset completed"}}}},
+   "/v1/portal/admin/mail-config":{"get":{"security":[],"responses":{"200":{"description":"SMTP configuration status"}}},"post":{"security":[],"responses":{"200":{"description":"SMTP credentials validated and stored"}}}},
+   "/v1/portal/admin/accounts":{"get":{"security":[],"responses":{"200":{"description":"Pending account approvals"}}},"post":{"security":[],"responses":{"200":{"description":"Account approved or rejected"}}}},
+   "/v1/portal/device-links/{id}/approve":{"post":{"security":[],"responses":{"200":{"description":"Device enrolled to approved account"}}}},
    "/v1/health":{"get":{"security":[],"responses":{"200":{"description":"API and worker health"}}}},
    "/v1/ready":{"get":{"security":[],"responses":{"200":{"description":"Database ready"},"503":{"description":"Database unavailable"}}}},
    "/openapi.json":{"get":{"security":[],"responses":{"200":{"description":"OpenAPI 3.0.3"}}}},
@@ -179,6 +195,7 @@ class Handler(BaseHTTPRequestHandler):
  def do_GET(self):
   path=urlsplit(self.path)
   try:
+   if portal_auth.handle_get(self,path): return
    if path.path=="/v1/health": return self.out(200,{"ok":True,"service":"tv-ticket-agent","worker_enabled":worker_alive()})
    if path.path=="/v1/ready":
     try: ok=ready(); return self.out(200 if ok else 503,{"ok":ok,"database":"ready" if ok else "not_ready"})
@@ -222,13 +239,17 @@ class Handler(BaseHTTPRequestHandler):
     for x in artifacts: x["metadata"]=json.loads(x.pop("metadata_json"))
     return self.out(200,{"ticket":ticket,"messages":messages,"attempts":attempts,"artifacts":artifacts})
    finally: c.close()
+  except portal_auth.PortalError as e: portal_auth.handle_error(self,e)
   except ApiError as e: self.out(e.status,{"error":{"code":e.code,"message":e.message}})
   except (ValueError,sqlite3.Error): self.out(400,{"error":{"code":"invalid_request","message":"Invalid query or database request"}})
   except Exception: logger.exception("GET handler failure"); self.out(500,{"error":{"code":"internal_error","message":"Internal server error"}})
  def do_POST(self):
   try:
    b=self.body(); p=urlsplit(self.path)
+   if portal_auth.handle_post(self,p,b): return
    if p.path=="/v1/devices/enroll":
+    # Temporary compatibility: accept only previously issued, unexpired codes.
+    # The issue-code admin command is removed; new devices use account approval.
     limit_enrollment_attempt(self)
     data=parse_body(b)
     return self.enroll(data)
@@ -238,6 +259,7 @@ class Handler(BaseHTTPRequestHandler):
    m=re.fullmatch(r"/v1/tickets/([0-9a-fA-F-]{36})/(reply|cancel)",p.path)
    if not m: return self.out(404,{"error":{"code":"not_found","message":"Route not found"}})
    return self.reply(*m.groups(),did,data) if m.group(2)=="reply" else self.cancel(m.group(1),did)
+  except portal_auth.PortalError as e: portal_auth.handle_error(self,e)
   except ApiError as e: self.out(e.status,{"error":{"code":e.code,"message":e.message}})
   except (ValueError,sqlite3.Error): self.out(400,{"error":{"code":"invalid_request","message":"Invalid JSON or request"}})
   except Exception: logger.exception("POST handler failure"); self.out(500,{"error":{"code":"internal_error","message":"Internal server error"}})

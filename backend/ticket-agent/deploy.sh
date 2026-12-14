@@ -17,14 +17,14 @@ if rows:
 PY
 
 install -d -o root -g root -m 0700 "$BACKUP"
-for name in main.py device_admin.py worker.py qoder_runner.py github_app.py; do
+for name in main.py device_admin.py worker.py qoder_runner.py github_app.py portal_auth.py; do
   cp -a "$TARGET/$name" "$BACKUP/$name"
 done
 cp -a "$TARGET/migrations" "$BACKUP/migrations"
 
 rollback() {
   echo "Deployment failed; restoring previous ticket services." >&2
-  for name in main.py device_admin.py worker.py qoder_runner.py github_app.py; do
+  for name in main.py device_admin.py worker.py qoder_runner.py github_app.py portal_auth.py; do
     cp -a "$BACKUP/$name" "$TARGET/$name"
   done
   cp -a "$BACKUP/migrations" "$TARGET/migrations"
@@ -36,14 +36,18 @@ trap rollback ERR
 
 install -o root -g root -m 0644 "$SOURCE_DIR/main.py" "$TARGET/main.py.new"
 install -o root -g root -m 0644 "$SOURCE_DIR/device_admin.py" "$TARGET/device_admin.py.new"
+install -o root -g tv-ticket-agent -m 0640 "$SOURCE_DIR/portal_auth.py" "$TARGET/portal_auth.py.new"
 install -o root -g tv-ticket-agent -m 0640 "$SOURCE_DIR/worker.py" "$TARGET/worker.py.new"
-install -o root -g tv-ticket-agent -m 0640 "$SOURCE_DIR/github_app.py" "$TARGET/github_app.py.new"
+install -o root -g tv-ticket-agent -m 0640 "$SOURCE_DIR/github_app.py" "$TARGET/github_app.py.new" "$TARGET/portal_auth.py.new"
 install -o root -g tv-ticket-agent -m 0640 "$SOURCE_DIR/qoder_runner.py" "$TARGET/qoder_runner.py.new"
 install -o root -g root -m 0644 "$SOURCE_DIR/migrations/004_enrollment_rate_limit.sql" "$TARGET/migrations/004_enrollment_rate_limit.sql"
+install -o root -g root -m 0644 "$SOURCE_DIR/migrations/005_portal_accounts.sql" "$TARGET/migrations/005_portal_accounts.sql"
+install -o root -g root -m 0644 "$SOURCE_DIR/migrations/006_password_reset_tokens.sql" "$TARGET/migrations/006_password_reset_tokens.sql"
 
-/usr/bin/python3 -m py_compile "$TARGET/main.py.new" "$TARGET/device_admin.py.new" "$TARGET/worker.py.new" "$TARGET/qoder_runner.py.new" "$TARGET/github_app.py.new"
+/usr/bin/python3 -m py_compile "$TARGET/main.py.new" "$TARGET/device_admin.py.new" "$TARGET/worker.py.new" "$TARGET/qoder_runner.py.new" "$TARGET/github_app.py.new" "$TARGET/portal_auth.py.new"
 mv "$TARGET/main.py.new" "$TARGET/main.py"
 mv "$TARGET/device_admin.py.new" "$TARGET/device_admin.py"
+mv "$TARGET/portal_auth.py.new" "$TARGET/portal_auth.py"
 mv "$TARGET/worker.py.new" "$TARGET/worker.py"
 mv "$TARGET/github_app.py.new" "$TARGET/github_app.py"
 mv "$TARGET/qoder_runner.py.new" "$TARGET/qoder_runner.py"

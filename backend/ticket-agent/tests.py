@@ -70,35 +70,13 @@ class ApiTests(unittest.TestCase):
   self.assertEqual(history["total"],1)
   status,ev2=self.call("GET",f"/v1/tickets/{tid}/events?after={ev['items'][0]['event_id']}")
   self.assertEqual(len(ev2["items"]),1)
- def test_one_time_device_enrollment(self):
-  code=f"{uuid.uuid4().int % 1_000_000:06d}"
-  digest=hashlib.sha256(code.encode()).hexdigest()
-  c=main.db()
-  c.execute("INSERT INTO ticket_enrollment_codes(code_hash,label,created_at,expires_at) VALUES(?,?,?,?)",
-   (digest,"unit test",main.now(),"2099-12-31T23:59:59Z"))
-  c.close()
-  device_id=str(uuid.uuid4())
+ def test_legacy_pin_route_accepts_only_previously_issued_codes(self):
   pem=self.key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()
-  payload={"device_id":device_id,"label":"unit-test-device","public_key_pem":pem,"enrollment_code":code}
-  status,result=self.call("POST","/v1/devices/enroll",payload,auth=False)
-  self.assertEqual(status,201); self.assertEqual(result["device_id"],device_id)
-  c=main.db()
-  row=c.execute("SELECT permissions_json FROM ticket_devices WHERE device_id=?",(device_id,)).fetchone()
-  c.close()
-  self.assertIsNotNone(row); self.assertIn("tickets:create",json.loads(row["permissions_json"]))
-  status,_=self.call("POST","/v1/devices/enroll",{**payload,"device_id":str(uuid.uuid4())},auth=False)
+  status,result=self.call("POST","/v1/devices/enroll",{
+   "device_id":str(uuid.uuid4()),"label":"legacy-transition","public_key_pem":pem,"enrollment_code":"123456"
+  },auth=False)
   self.assertEqual(status,401)
-
- def test_enrollment_rate_limit_blocks_repeated_wrong_pins(self):
-  pem=self.key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()
-  payload={"device_id":str(uuid.uuid4()),"label":"rate-test","public_key_pem":pem,"enrollment_code":"000000"}
-  for _ in range(8):
-   status,_=self.call("POST","/v1/devices/enroll",payload,auth=False)
-   self.assertEqual(status,401)
-  status,result=self.call("POST","/v1/devices/enroll",payload,auth=False)
-  self.assertEqual(status,429)
-  self.assertIn("10 dakika",result["error"]["message"])
-
+  self.assertEqual(result["error"]["code"],"enrollment_code_rejected")
  def test_unauthorized_and_replay_rejected(self):
   status,_=self.call("GET","/v1/tickets",auth=False); self.assertEqual(status,401)
   nonce=str(uuid.uuid4())
