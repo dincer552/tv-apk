@@ -123,7 +123,6 @@ fun TicketCenterScreen(
         else -> "application/octet-stream"
     }
 
-    var description by remember { mutableStateOf("") }
     var includeLogs by remember { mutableStateOf(true) }
     var creatingTicket by remember { mutableStateOf(false) }
     var ticketSubmitMessage by remember { mutableStateOf<String?>(null) }
