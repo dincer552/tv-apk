@@ -545,7 +545,7 @@ fun TicketCenterScreen(
                             }
                         })
                     }
-                ) { Text("AI BAĞLANTISINI KES", fontSize = 9.sp, color = TcError) }
+                ) { Text("AI BAĞLANTISINI KES", fontSize = 8.sp, color = TcError) }
                 Text("v$appVersion", fontSize = 12.sp, color = TcMuted)
             }
             Spacer(Modifier.height(12.dp))
