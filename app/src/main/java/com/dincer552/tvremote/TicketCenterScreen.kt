@@ -70,6 +70,7 @@ fun TicketCenterScreen(
     val prefs = context.getSharedPreferences(TICKET_CACHE_PREFS, Context.MODE_PRIVATE)
 
     var enrolling by remember { mutableStateOf(false) }
+    var deviceConflict by remember { mutableStateOf(false) }
     var enrollError by remember { mutableStateOf<String?>(null) }
     var pendingLinkId by remember { mutableStateOf(TicketDeviceKeys.pendingLinkId(context)) }
     var pendingLinkSecret by remember { mutableStateOf(TicketDeviceKeys.pendingLinkSecret(context)) }
@@ -278,9 +279,21 @@ fun TicketCenterScreen(
             }
         }
 
+        fun openAccountPortal() {
+            runCatching {
+                context.startActivity(Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("https://tickets.dinceryuksek.com/ticket-portal.html")
+                ))
+            }.onFailure { error ->
+                enrollError = "Hesap sitesi açılamadı: " + (error.message ?: error.javaClass.simpleName)
+            }
+        }
+
         fun createAccountLink() {
             if (enrolling || pendingLinkId != null) return
             enrolling = true
+            deviceConflict = false
             enrollError = null
             val label = "TV Kumanda · " + android.os.Build.MODEL
             val random = ByteArray(32).also { SecureRandom().nextBytes(it) }
@@ -303,7 +316,13 @@ fun TicketCenterScreen(
                     }
                     override fun onFailure(error: TicketApiException) {
                         enrolling = false
-                        enrollError = error.message
+                        if (error.httpCode == 409) {
+                            deviceConflict = true
+                            enrollmentStatus = "Bu cihazın eski kaydı sunucuda hâlâ etkin. Önce hesabınızdan eski cihaz yetkisini kaldırın."
+                            enrollError = "Hesap merkezini açıp Cihazlarım bölümünde TV Kumanda kaydını kaldırın. Sonra burada YENİDEN DENE'ye basın."
+                        } else {
+                            enrollError = error.message
+                        }
                     }
                 }
             )
@@ -335,15 +354,32 @@ fun TicketCenterScreen(
                         Text(enrollError!!, color = TcError, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                     }
                     Button(
-                        onClick = { if (pendingLinkId == null) createAccountLink() else openApprovalPage() },
+                        onClick = {
+                            when {
+                                deviceConflict -> openAccountPortal()
+                                pendingLinkId == null -> createAccountLink()
+                                else -> openApprovalPage()
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
                         enabled = !enrolling
                     ) {
                         if (enrolling) {
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                         } else {
-                            Text(if (pendingLinkId == null) "HESAPLA EŞLEŞTİR" else "WEB SAYFASINI AÇ")
+                            Text(when {
+                                deviceConflict -> "HESAP MERKEZİNİ AÇ"
+                                pendingLinkId == null -> "HESAPLA EŞLEŞTİR"
+                                else -> "WEB SAYFASINI AÇ"
+                            })
                         }
+                    }
+                    if (deviceConflict) {
+                        OutlinedButton(
+                            onClick = { createAccountLink() },
+                            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            enabled = !enrolling
+                        ) { Text("YENİDEN DENE") }
                     }
                     if (pendingLinkId != null) {
                         TextButton(
