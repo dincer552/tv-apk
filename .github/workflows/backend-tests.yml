@@ -1,0 +1,39 @@
+name: TV Remote Backend Tests
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "backend/**"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "backend/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tv-remote-backend-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test ticket API and worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend requirements
+        run: |
+          python -m pip install --disable-pip-version-check -r backend/ticket-agent/requirements.txt
+      - name: Run regression tests
+        run: |
+          set -euo pipefail
+          cd backend/ticket-agent
+          python -m compileall -q .
+          python -m unittest -v tests.py
