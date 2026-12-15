@@ -24,6 +24,7 @@ import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -99,17 +100,17 @@ private fun TicketDetailSection(title: String, content: @Composable () -> Unit) 
     }
 }
 
-private val TcBg = Color(0xFF080B14)
-private val TcPanel = Color(0xFF151A29)
-private val TcSurface = Color(0xFF171D2C)
-private val TcSurfaceAlt = Color(0xFF20263A)
-private val TcInk = Color(0xFFF4F5FA)
-private val TcMuted = Color(0xFFA5AEC2)
-private val TcAccent = Color(0xFFB66BFF)
-private val TcBlue = Color(0xFF38A9FF)
-private val TcGreen = Color(0xFF12C981)
-private val TcError = Color(0xFFFF626C)
-private val TcStroke = Color(0xFF343B53)
+private val TcBg = Color(0xFFEEEEEE)
+private val TcPanel = Color(0xFFFFFFFF)
+private val TcSurface = Color(0xFFFFFFFF)
+private val TcSurfaceAlt = Color(0xFFE5E7EA)
+private val TcInk = Color(0xFF171717)
+private val TcMuted = Color(0xFF70757A)
+private val TcAccent = Color(0xFF087CF0)
+private val TcBlue = Color(0xFF087CF0)
+private val TcGreen = Color(0xFF20A879)
+private val TcError = Color(0xFFB3261E)
+private val TcStroke = Color(0xFFD9DDE1)
 
 private enum class TcScreen { ENROLLMENT, LIST, DETAIL }
 
@@ -380,7 +381,7 @@ fun TicketCenterScreen(
                             )
                         },
                         enabled = !connecting && aiPassword.length >= 10,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B42E8), disabledContainerColor = TcSurfaceAlt),
+                        colors = ButtonDefaults.buttonColors(containerColor = TcAccent, disabledContainerColor = TcSurfaceAlt),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().padding(top = 16.dp).height(50.dp)
                     ) {
@@ -626,7 +627,7 @@ fun TicketCenterScreen(
                         }
                     },
                     enabled = description.isNotBlank() && !creatingTicket,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B42E8), disabledContainerColor = TcSurfaceAlt),
+                    colors = ButtonDefaults.buttonColors(containerColor = TcAccent, disabledContainerColor = TcSurfaceAlt),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.padding(top = 10.dp).fillMaxWidth().height(52.dp)
                 ) {
@@ -842,7 +843,7 @@ fun TicketCenterScreen(
                     if (messages.isEmpty()) Text("Henüz mesaj yok", fontSize = 12.sp, color = TcMuted)
                     else messages.forEach { msg ->
                         val isAgent = msg.sender.contains("agent", true) || msg.sender.contains("qoder", true)
-                        Surface(color = if (isAgent) Color(0xFF28203D) else TcSurfaceAlt,
+                        Surface(color = if (isAgent) Color(0xFFEAF3FD) else TcSurfaceAlt,
                             shape = RoundedCornerShape(14.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, if (isAgent) TcAccent.copy(alpha = .35f) else TcStroke),
                             modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
@@ -908,7 +909,7 @@ fun TicketCenterScreen(
                         focusedLabelColor = TcAccent, unfocusedLabelColor = TcMuted)
                 )
                 Button(onClick = { doReply() }, enabled = !replying,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B42E8)),
+                    colors = ButtonDefaults.buttonColors(containerColor = TcAccent),
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     if (replying) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                     else Text(if (ticket.status == TicketStatus.NEEDS_USER) "YANITI GÖNDER" else "TEKRAR BAŞLAT")
@@ -920,11 +921,18 @@ fun TicketCenterScreen(
         }
     }
 
-    Column(modifier = modifier.fillMaxSize().background(TcBg)) {
+    CompositionLocalProvider(
+        LocalTextStyle provides MaterialTheme.typography.bodyMedium.copy(
+            fontFamily = FontFamily.Default,
+            color = TcInk
+        )
+    ) {
+      Column(modifier = modifier.fillMaxSize().background(TcBg)) {
         when (screen) {
             TcScreen.ENROLLMENT -> EnrollmentScreen()
             TcScreen.LIST -> ListScreen()
             TcScreen.DETAIL -> DetailScreen()
         }
+      }
     }
 }
