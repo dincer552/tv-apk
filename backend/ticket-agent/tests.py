@@ -48,6 +48,44 @@ class ApiTests(unittest.TestCase):
   except urllib.error.HTTPError as e: return e.code,json.loads(e.read())
  def create(self,key="create-key"):
   return self.call("POST","/v1/tickets",{"note":"Wi-Fi reconnect failure","app_version":"1.2.3","device":{"model":"Pixel","pairing_token":"should-not-store"},"log_snapshot":"Authorization: Bearer supersecret\nnormal log"},key)
+ def test_multipart_ticket_image_is_persisted_and_downloadable(self):
+  boundary="ticket-image-test-boundary"
+  image=b"\x89PNG\r\n\x1a\nsmall-test-image"
+  chunks=[
+   f"--{boundary}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nScreenshot upload test".encode(),
+   f"--{boundary}\r\nContent-Disposition: form-data; name=\"app_version\"\r\n\r\n1.2.3".encode(),
+   f"--{boundary}\r\nContent-Disposition: form-data; name=\"device\"\r\n\r\n{{\"model\":\"Test\"}}".encode(),
+   f"--{boundary}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"screen.png\"\r\nContent-Type: image/png\r\n\r\n".encode()+image,
+   f"--{boundary}--\r\n".encode()
+  ]
+  body=b"\r\n".join(chunks)
+  req=urllib.request.Request(self.base+"/v1/tickets",data=body,method="POST")
+  req.add_header("Content-Type","multipart/form-data; boundary="+boundary)
+  req.add_header("Idempotency-Key","image-test-key")
+  ts=str(int(time.time())); nonce=str(uuid.uuid4())
+  canonical=f"POST\n/v1/tickets\n{ts}\n{nonce}\n{hashlib.sha256(body).hexdigest()}".encode()
+  signature=self.key.sign(canonical,ec.ECDSA(hashes.SHA256()))
+  req.add_header("X-Device-ID",self.device_id)
+  req.add_header("X-Device-Timestamp",ts)
+  req.add_header("X-Device-Nonce",nonce)
+  req.add_header("X-Device-Signature",base64.urlsafe_b64encode(signature).decode().rstrip("="))
+  req.add_header("Authorization","Bearer "+self.access_token)
+  with urllib.request.urlopen(req,timeout=5) as response:
+   self.assertEqual(response.status,201)
+   created=json.loads(response.read())
+  self.assertEqual(len(created["images"]),1)
+  ticket_id=created["ticket"]["ticket_id"]; image_id=created["images"][0]["image_id"]
+  c=main.db()
+  row=c.execute("SELECT data,content_type,filename FROM ticket_images WHERE image_id=? AND ticket_id=?",(image_id,ticket_id)).fetchone()
+  c.close()
+  self.assertIsNotNone(row)
+  self.assertEqual(bytes(row["data"]),image)
+  self.assertEqual(row["content_type"],"image/png")
+  self.assertEqual(row["filename"],"screen.png")
+  status,detail=self.call("GET","/v1/tickets/"+ticket_id)
+  self.assertEqual(status,200)
+  self.assertTrue(any(item["kind"]=="image" for item in detail["artifacts"]))
+
  def test_create_idempotency_active_list_and_redaction(self):
   status,a=self.create(); self.assertEqual(status,201); tid=a["ticket"]["ticket_id"]
   status,b=self.create(); self.assertEqual(status,200); self.assertEqual(b["ticket"]["ticket_id"],tid)
@@ -193,6 +231,22 @@ class WorkerStreamTests(unittest.TestCase):
   self.state={"records":0,"malformed":0,"events":0,"tests":[],"final_status":None,"final_summary":"","final_report_saved":False}
  def tearDown(self):
   self.temp.cleanup()
+
+ def test_ticket_images_are_materialized_for_qoder_and_git_ignored(self):
+  image=b"\x89PNG\r\n\x1a\nworker-image-test"
+  c=main.db()
+  c.execute("INSERT INTO ticket_images(image_id,ticket_id,attempt_id,filename,content_type,sha256,size_bytes,data,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            (str(uuid.uuid4()),self.tid,self.aid,"screen.png","image/png",__import__("hashlib").sha256(image).hexdigest(),len(image),image,main.now()))
+  c.close()
+  workspace=Path(self.temp.name)/"workspace"
+  (workspace/".git"/"info").mkdir(parents=True)
+  (workspace/".git"/"info"/"exclude").write_text("# ignore local files\n",encoding="utf-8")
+  written=worker.materialize_ticket_images(workspace,self.tid)
+  self.assertEqual(len(written),1)
+  image_path=workspace/written[0]["path"]
+  self.assertEqual(image_path.read_bytes(),image)
+  self.assertIn(".ticket-attachments/",(workspace/".git"/"info"/"exclude").read_text(encoding="utf-8"))
+  self.assertEqual(worker.get_ticket_images(self.tid)[0]["filename"],"screen.png")
 
  def test_tool_arguments_and_results_are_not_persisted(self):
   record={"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"echo GITHUB_PAT_EXAMPLE_SUPER_SECRET","timeout":30}}]}}

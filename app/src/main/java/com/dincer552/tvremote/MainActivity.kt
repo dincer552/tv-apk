@@ -13,6 +13,7 @@ import android.os.Looper
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -531,6 +532,10 @@ private fun TvRemoteApp(
     onWifiDiscover: () -> Unit
 ) {
     var screen by remember { mutableStateOf(AppScreen.REMOTE) }
+    // Keep Android's system Back action deterministic while the ticket center is open.
+    BackHandler(enabled = screen == AppScreen.TICKET_CENTER) {
+        screen = AppScreen.REMOTE
+    }
     var wifiHost by remember { mutableStateOf(initialWifiHost) }
     var deviceMode by remember { mutableStateOf(DeviceMode.TV) }
     var acState by remember { mutableStateOf(AcState()) }

@@ -55,6 +55,7 @@ install -o root -g root -m 0644 "$SOURCE_DIR/migrations/004_enrollment_rate_limi
 install -o root -g root -m 0644 "$SOURCE_DIR/migrations/005_portal_accounts.sql" "$TARGET/migrations/005_portal_accounts.sql"
 install -o root -g root -m 0644 "$SOURCE_DIR/migrations/006_password_reset_tokens.sql" "$TARGET/migrations/006_password_reset_tokens.sql"
 install -o root -g root -m 0644 "$SOURCE_DIR/migrations/007_ai_gateway_sessions.sql" "$TARGET/migrations/007_ai_gateway_sessions.sql"
+install -o root -g root -m 0644 "$SOURCE_DIR/migrations/008_ticket_images.sql" "$TARGET/migrations/008_ticket_images.sql"
 
 PYTHONPYCACHEPREFIX=/tmp/tv-ticket-pycache /usr/bin/python3 -m py_compile "$TARGET/main.py.new" "$TARGET/device_admin.py.new" "$TARGET/worker.py.new" "$TARGET/qoder_runner.py.new" "$TARGET/github_app.py.new" "$TARGET/portal_auth.py.new" "$TARGET/ai_gateway.py.new"
 mv "$TARGET/main.py.new" "$TARGET/main.py"
