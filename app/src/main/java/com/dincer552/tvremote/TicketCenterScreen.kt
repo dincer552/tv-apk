@@ -1,6 +1,7 @@
 package com.dincer552.tvremote
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -36,6 +37,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
 
 private fun ticketImageName(context: Context, uri: Uri): String {
     val rawName = runCatching {
@@ -49,43 +54,95 @@ private fun ticketImageName(context: Context, uri: Uri): String {
         else safe.substringBeforeLast('.', safe) + ".jpg"
 }
 
-private fun prepareTicketImage(context: Context, uri: Uri): TicketApiClient.TicketAttachment {
+private fun copyTicketImageToCache(context: Context, uri: Uri): File {
     val resolver = context.contentResolver
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        ?: error("Seçilen resim okunamadı.")
-    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Seçilen dosya geçerli bir resim değil." }
+    val file = File.createTempFile("ticket-image-", ".source", context.cacheDir)
 
-    var sample = 1
-    while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
-    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-        ?: error("Seçilen resim çözümlenemedi.")
-
-    var bitmap = decoded
-    var output = ByteArray(0)
-    try {
-        for (attempt in 0..6) {
-            val quality = (86 - attempt * 7).coerceAtLeast(44)
-            val stream = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
-            output = stream.toByteArray()
-            if (output.size <= 1_250_000) break
-            if (bitmap.width <= 640 || bitmap.height <= 640) break
-            val nextWidth = (bitmap.width * 0.78f).toInt().coerceAtLeast(640)
-            val nextHeight = (bitmap.height * 0.78f).toInt().coerceAtLeast(640)
-            val smaller = Bitmap.createScaledBitmap(bitmap, nextWidth, nextHeight, true)
-            if (bitmap !== decoded) bitmap.recycle()
-            bitmap = smaller
+    fun copyStream(input: InputStream) {
+        input.use { source ->
+            FileOutputStream(file).use { target ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    require(total <= 50L * 1024 * 1024) {
+                        "Seçilen resim 50 MB sınırını aşıyor."
+                    }
+                    target.write(buffer, 0, count)
+                }
+            }
         }
+    }
+
+    try {
+        // Android Photo Picker and document providers may expose different descriptor APIs.
+        val stream = runCatching { resolver.openInputStream(uri) }.getOrNull()
+        if (stream != null) {
+            copyStream(stream)
+        } else {
+            val asset = runCatching { resolver.openAssetFileDescriptor(uri, "r") }.getOrNull()
+            if (asset != null) {
+                asset.use { copyStream(it.createInputStream()) }
+            } else {
+                val descriptor = runCatching { resolver.openFileDescriptor(uri, "r") }.getOrNull()
+                    ?: error("Fotoğraf sağlayıcısı dosyayı açamadı.")
+                descriptor.use { copyStream(FileInputStream(it.fileDescriptor)) }
+            }
+        }
+        require(file.length() > 0L) { "Seçilen resim boş görünüyor." }
+        return file
+    } catch (error: Exception) {
+        file.delete()
+        throw IllegalStateException(
+            "Seçilen fotoğrafa erişilemiyor. Galeriden tekrar seçin.", error
+        )
+    }
+}
+
+private fun prepareTicketImage(context: Context, uri: Uri): TicketApiClient.TicketAttachment {
+    val source = copyTicketImageToCache(context, uri)
+    try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(source.absolutePath, bounds)
+        require(bounds.outWidth > 0 && bounds.outHeight > 0) {
+            "Seçilen dosya geçerli bir resim değil."
+        }
+
+        var sample = 1
+        while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded = BitmapFactory.decodeFile(source.absolutePath, options)
+            ?: error("Seçilen resim çözümlenemedi.")
+
+        var bitmap = decoded
+        var output = ByteArray(0)
+        try {
+            for (attempt in 0..6) {
+                val quality = (86 - attempt * 7).coerceAtLeast(44)
+                val stream = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+                output = stream.toByteArray()
+                if (output.size <= 1_250_000) break
+                if (bitmap.width <= 640 || bitmap.height <= 640) break
+                val nextWidth = (bitmap.width * 0.78f).toInt().coerceAtLeast(640)
+                val nextHeight = (bitmap.height * 0.78f).toInt().coerceAtLeast(640)
+                val smaller = Bitmap.createScaledBitmap(bitmap, nextWidth, nextHeight, true)
+                if (bitmap !== decoded) bitmap.recycle()
+                bitmap = smaller
+            }
+        } finally {
+            if (bitmap !== decoded) bitmap.recycle()
+            decoded.recycle()
+        }
+        require(output.isNotEmpty() && output.size <= 1_250_000) {
+            "Resim 1,25 MB sınırına sıkıştırılamadı. Daha küçük bir resim seçin."
+        }
+        return TicketApiClient.TicketAttachment(ticketImageName(context, uri), "image/jpeg", output)
     } finally {
-        if (bitmap !== decoded) bitmap.recycle()
-        decoded.recycle()
+        source.delete()
     }
-    require(output.isNotEmpty() && output.size <= 1_250_000) {
-        "Resim 1,25 MB sınırına sıkıştırılamadı. Daha küçük bir resim seçin."
-    }
-    return TicketApiClient.TicketAttachment(ticketImageName(context, uri), "image/jpeg", output)
 }
 
 private const val TICKET_CACHE_PREFS = "tv_ticket_center_cache_v1"
@@ -161,6 +218,13 @@ fun TicketCenterScreen(
     val ticketImagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4)
     ) { picked ->
+        picked.forEach { uri ->
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+        }
         selectedImages = (selectedImages + picked).distinct().take(4)
         actionError = null
     }
