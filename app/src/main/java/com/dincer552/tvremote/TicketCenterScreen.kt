@@ -2,7 +2,13 @@ package com.dincer552.tvremote
 
 import android.content.Context
 import android.content.pm.PackageManager
-import androidx.activity.compose.BackHandler
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -25,6 +31,61 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+
+private fun ticketImageName(context: Context, uri: Uri): String {
+    val rawName = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull().orEmpty().ifBlank { "ticket-image.jpg" }
+    val safe = rawName.substringAfterLast('/').substringAfterLast('\\')
+        .replace(Regex("[^A-Za-z0-9._-]"), "_").take(90)
+    return if (safe.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg")) safe
+        else safe.substringBeforeLast('.', safe) + ".jpg"
+}
+
+private fun prepareTicketImage(context: Context, uri: Uri): TicketApiClient.TicketAttachment {
+    val resolver = context.contentResolver
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        ?: error("Seçilen resim okunamadı.")
+    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Seçilen dosya geçerli bir resim değil." }
+
+    var sample = 1
+    while (bounds.outWidth / sample > 2048 || bounds.outHeight / sample > 2048) sample *= 2
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    val decoded = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+        ?: error("Seçilen resim çözümlenemedi.")
+
+    var bitmap = decoded
+    var output = ByteArray(0)
+    try {
+        for (attempt in 0..6) {
+            val quality = (86 - attempt * 7).coerceAtLeast(44)
+            val stream = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, stream)
+            output = stream.toByteArray()
+            if (output.size <= 1_250_000) break
+            if (bitmap.width <= 640 || bitmap.height <= 640) break
+            val nextWidth = (bitmap.width * 0.78f).toInt().coerceAtLeast(640)
+            val nextHeight = (bitmap.height * 0.78f).toInt().coerceAtLeast(640)
+            val smaller = Bitmap.createScaledBitmap(bitmap, nextWidth, nextHeight, true)
+            if (bitmap !== decoded) bitmap.recycle()
+            bitmap = smaller
+        }
+    } finally {
+        if (bitmap !== decoded) bitmap.recycle()
+        decoded.recycle()
+    }
+    require(output.isNotEmpty() && output.size <= 1_250_000) {
+        "Resim 1,25 MB sınırına sıkıştırılamadı. Daha küçük bir resim seçin."
+    }
+    return TicketApiClient.TicketAttachment(ticketImageName(context, uri), "image/jpeg", output)
+}
 
 private const val TICKET_CACHE_PREFS = "tv_ticket_center_cache_v1"
 private const val TICKET_CACHE_KEY = "ticket_list_cache"
@@ -62,12 +123,14 @@ fun TicketCenterScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val client = remember(context, diagnostics, tvHost, savedTokenPresent) {
+    val traceHost by rememberUpdatedState(tvHost)
+    val traceTokenPresent by rememberUpdatedState(savedTokenPresent)
+    val client = remember(context) {
         TicketApiClient(context, onTrace = { event, level, message, details ->
             diagnostics.record(
                 event, level, message,
-                host = tvHost.takeIf { it.isNotBlank() },
-                tokenPresent = savedTokenPresent,
+                host = traceHost.takeIf { it.isNotBlank() },
+                tokenPresent = traceTokenPresent,
                 details = details
             )
         })
@@ -93,6 +156,14 @@ fun TicketCenterScreen(
 
     var description by remember { mutableStateOf("") }
     var includeLogs by remember { mutableStateOf(true) }
+    var selectedImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    val ticketImagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4)
+    ) { picked ->
+        selectedImages = (selectedImages + picked).distinct().take(4)
+        actionError = null
+    }
+    val ticketScope = rememberCoroutineScope()
     var creatingTicket by remember { mutableStateOf(false) }
     var ticketSubmitMessage by remember { mutableStateOf<String?>(null) }
 
@@ -436,6 +507,40 @@ fun TicketCenterScreen(
                         cursorColor = TcAccent
                     )
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            ticketImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        enabled = !creatingTicket && selectedImages.size < 4,
+                        modifier = Modifier.height(40.dp)
+                    ) {
+                        Text("RESİM EKLE", fontSize = 11.sp)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text("En fazla 4 resim · ${selectedImages.size}/4", fontSize = 11.sp, color = TcMuted)
+                }
+                selectedImages.forEachIndexed { index, uri ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            ticketImageName(context, uri),
+                            fontSize = 11.sp,
+                            color = TcMuted,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1
+                        )
+                        TextButton(
+                            onClick = { selectedImages = selectedImages.filterIndexed { i, _ -> i != index } },
+                            enabled = !creatingTicket
+                        ) { Text("KALDIR", fontSize = 10.sp, color = TcError) }
+                    }
+                }
                 Row(modifier = Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
                         checked = includeLogs,
@@ -473,12 +578,13 @@ fun TicketCenterScreen(
                             diagnostics.record("ticket_snapshot_ready", "INFO", "Tiket tanılama kaydı hazırlandı.",
                                 details = JSONObject().put("included", snapshot != null)
                                     .put("snapshotBytes", snapshot?.toByteArray(Charsets.UTF_8)?.size ?: 0))
-                            client.createTicket(note, snapshot, callback = object : TicketApiClient.Callback<String> {
+                            val callback = object : TicketApiClient.Callback<String> {
                                 override fun onSuccess(data: String) {
                                     creatingTicket = false
                                     description = ""
+                                    selectedImages = emptyList()
                                     ticketSubmitMessage = "Ticket oluşturuldu ve VM kuyruğuna alındı."
-                                    diagnostics.record("ticket_create_accepted", "INFO", "Sunucu tiket kaydını kabul etti ve kuyruğa aldı.",
+                                    diagnostics.record("ticket_create_accepted", "INFO", "Sunucu ticket kaydını kabul etti ve kuyruğa aldı.",
                                         details = JSONObject().put("ticketId", data))
                                     refreshLists()
                                 }
@@ -486,12 +592,37 @@ fun TicketCenterScreen(
                                     creatingTicket = false
                                     actionError = error.message
                                     ticketSubmitMessage = null
-                                    diagnostics.record("ticket_create_failed", "ERROR", "Tiket oluşturma işlemi başarısız oldu.",
+                                    diagnostics.record("ticket_create_failed", "ERROR", "Ticket oluşturma işlemi başarısız oldu.",
                                         details = JSONObject().put("httpCode", error.httpCode ?: JSONObject.NULL)
                                             .put("errorType", error.javaClass.simpleName)
                                             .put("errorMessage", error.message.take(180)))
                                 }
-                            })
+                            }
+                            if (selectedImages.isEmpty()) {
+                                client.createTicket(note, snapshot, callback)
+                            } else {
+                                val imageUris = selectedImages.toList()
+                                ticketScope.launch {
+                                    try {
+                                        val attachments = withContext(Dispatchers.IO) {
+                                            imageUris.map { prepareTicketImage(context, it) }
+                                        }
+                                        diagnostics.record(
+                                            "ticket_images_ready", "INFO", "Ticket görselleri yüklenecek şekilde hazırlandı.",
+                                            details = JSONObject().put("imageCount", attachments.size)
+                                                .put("totalImageBytes", attachments.sumOf { it.bytes.size })
+                                        )
+                                        client.createTicketWithImages(note, snapshot, attachments, callback)
+                                    } catch (error: Exception) {
+                                        creatingTicket = false
+                                        actionError = error.message ?: "Resimler hazırlanamadı."
+                                        diagnostics.record(
+                                            "ticket_images_prepare_failed", "ERROR", "Ticket görselleri hazırlanamadı.",
+                                            details = WifiDiagnostics.exceptionDetails(error)
+                                        )
+                                    }
+                                }
+                            }
                         }
                     },
                     enabled = description.isNotBlank() && !creatingTicket,
@@ -790,9 +921,6 @@ fun TicketCenterScreen(
     }
 
     Column(modifier = modifier.fillMaxSize().background(TcBg)) {
-        BackHandler(enabled = true) {
-            onBack()
-        }
         when (screen) {
             TcScreen.ENROLLMENT -> EnrollmentScreen()
             TcScreen.LIST -> ListScreen()

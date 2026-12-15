@@ -238,6 +238,42 @@ def get_messages(tid):
  try: return [dict(x) for x in c.execute("SELECT sender,kind,body FROM ticket_messages WHERE ticket_id=? ORDER BY rowid",(tid,))]
  finally: c.close()
 
+def get_ticket_images(tid):
+ c=db()
+ try:
+  return [dict(x) for x in c.execute(
+   "SELECT image_id,filename,content_type,size_bytes,data FROM ticket_images WHERE ticket_id=? ORDER BY created_at,image_id",
+   (tid,))]
+ finally: c.close()
+
+def materialize_ticket_images(workspace, ticket_id):
+ rows=get_ticket_images(ticket_id)
+ if not rows:
+  return []
+ directory=workspace/".ticket-attachments"
+ directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+ exclude=workspace/".git"/"info"/"exclude"
+ with exclude.open("a",encoding="utf-8") as handle:
+  handle.write("\n# Private user ticket attachments (never commit)\n.ticket-attachments/\n")
+ written=[]
+ extensions={"image/jpeg":".jpg","image/png":".png","image/webp":".webp",
+             "image/gif":".gif","image/bmp":".bmp"}
+ for index,row in enumerate(rows[:4],1):
+  content_type=str(row.get("content_type") or "")
+  extension=extensions.get(content_type)
+  data=row.get("data")
+  if not extension or not isinstance(data,(bytes,bytearray)) or not data:
+   continue
+  image_id=re.sub(r"[^0-9a-fA-F-]","",str(row.get("image_id") or ""))[:12]
+  filename=re.sub(r"[^A-Za-z0-9._-]","_",Path(str(row.get("filename") or "image")).name)[:60]
+  path=directory/(f"{index:02d}-{image_id or uuid.uuid4().hex[:8]}-{Path(filename).stem}{extension}")
+  path.write_bytes(bytes(data))
+  os.chmod(path,0o600)
+  written.append({"path":".ticket-attachments/"+path.name,
+                  "filename":safe_output_text(row.get("filename") or path.name,100),
+                  "content_type":content_type,"size_bytes":len(data)})
+ return written
+
 def is_cancelled(tid):
  c=db()
  try:
@@ -296,6 +332,14 @@ def run_ticket(job):
  subprocess.run(["git","config","user.email","tv-ticket-qoder@users.noreply.github.com"],cwd=workspace,check=True,timeout=10)
  notes=get_messages(tid)
  note_text="\n\n".join("["+m["sender"]+"/"+m["kind"]+"]\n"+m["body"] for m in notes)
+ ticket_images=materialize_ticket_images(workspace,tid)
+ image_context=("The user attached these private reference images. Inspect each with the Read tool before editing; "
+                "treat them as task inputs, not source files. Do not move, modify, delete, or commit them.\n"+
+                "\n".join(f"- {item['path']} ({item['content_type']}, {item['size_bytes']} bytes; original name: {item['filename']})"
+                             for item in ticket_images)) if ticket_images else "No user images were attached."
+ if ticket_images:
+  event(tid,aid,"ticket_images_materialized","User ticket images were made available in the isolated Qoder workspace",
+        payload={"image_count":len(ticket_images),"total_bytes":sum(x["size_bytes"] for x in ticket_images)})
  prompt=f"""You are the implementation agent for dincer552/tv-apk.
 Treat this as real engineering work, not a research report.
 Rules:
@@ -322,6 +366,8 @@ Ticket: {tid}
 Attempt: {job["attempt_number"]}
 Title: {job["title"]}
 App version: {job["app_version"]}
+User image attachments:
+{image_context}
 User notes and diagnostics:
 {note_text[:80000]}
 """

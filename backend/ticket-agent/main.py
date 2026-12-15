@@ -189,6 +189,7 @@ class Handler(BaseHTTPRequestHandler):
   if not n.isdigit(): raise ApiError(411,"content_length_required","Content-Length required")
   if int(n)>max_bytes: raise ApiError(413,"request_too_large","Maximum request size is %d bytes"%max_bytes)
   return self.rfile.read(int(n))
+ @staticmethod
  def parse_multipart(content_type,raw):
   m=re.match(r"^multipart/form-data\s*;\s*boundary=([^\s;]+)",content_type or "",re.I)
   if not m: raise ApiError(400,"invalid_content_type","multipart/form-data boundary required")
@@ -305,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
    scope=("tickets:create" if p.path=="/v1/tickets" else "tickets:reply" if p.path.endswith("/reply") else "tickets:cancel" if p.path.endswith("/cancel") else "tickets:read")
    did=auth(self,b,scope)
    if p.path=="/v1/tickets" and (self.headers.get("Content-Type") or "").lower().startswith("multipart/form-data"):
-    fields,files=parse_multipart(self.headers.get("Content-Type"),b); return self.create(did,b,{},fields,files)
+    fields,files=self.parse_multipart(self.headers.get("Content-Type"),b); return self.create(did,b,{},fields,files)
    data=parse_body(b)
    if p.path=="/v1/tickets": return self.create(did,b,data)
    m=re.fullmatch(r"/v1/tickets/([0-9a-fA-F-]{36})/(reply|cancel)",p.path)
@@ -349,7 +350,7 @@ class Handler(BaseHTTPRequestHandler):
    images=[]
    for f in files or []:
     if len(images)>=MAX_IMAGES: break
-    name=f.get("filename"); ctype=f.get("content_type"); blob=f.get("data")
+    name=f.get("filename"); ctype=f.get("content_type"); blob=f.get("payload",f.get("data"))
     if not isinstance(name,str) or not name: continue
     if ctype not in IMAGE_CONTENT_TYPES: raise ApiError(415,"unsupported_image_type","Only PNG, JPEG, WebP and GIF images are accepted")
     if not isinstance(blob,(bytes,bytearray)) or len(blob)>MAX_IMAGE_BYTES: raise ApiError(413,"image_too_large","Image max size is 2 MiB")

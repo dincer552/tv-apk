@@ -378,7 +378,10 @@ class TicketApiClient(
                 extraHeaders.forEach { (name, value) -> builder.header(name, value) }
 
                 client.newCall(builder.build()).execute().use { response ->
-                    val responseBody = response.body?.string().orEmpty()
+                    // OkHttp response bodies are one-shot streams. Read them exactly
+                    // once, then derive both the decoded text and raw bytes from that copy.
+                    val rawBody = response.body?.bytes() ?: ByteArray(0)
+                    val responseBody = rawBody.toString(Charsets.UTF_8)
                     val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0)
                     trace(
                         if (response.code in 200..299) "ticket_http_response" else "ticket_http_error_response",
@@ -391,8 +394,7 @@ class TicketApiClient(
                             .put("httpCode", response.code)
                             .put("durationMs", elapsedMs)
                             .put("responseBytes", responseBody.toByteArray(Charsets.UTF_8).size))
-                    val copy = TicketHttpResponse(response.code, response.message, responseBody,
-                        response.body?.bytes() ?: ByteArray(0))
+                    val copy = TicketHttpResponse(response.code, response.message, responseBody, rawBody)
                     if (signed && (copy.code == 401 || copy.code == 403)) TicketDeviceKeys.markUnregistered(context)
                     mainHandler.post { onResponse(copy) }
                 }
