@@ -1,11 +1,27 @@
 name: TV Remote Android Build
 on:
-  # All authorized AI tools and maintainers commit directly to main.
-  # A main push is the single automatic build/sign/release trigger.
+  # Only Android app/build changes should produce a new TV Remote APK.
   pull_request:
     branches: ["main"]
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "gradlew"
+      - "gradlew.bat"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
   push:
     branches: ["main"]
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "gradlew"
+      - "gradlew.bat"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+  # Manual dispatch intentionally forces a complete signed TV APK release.
   workflow_dispatch:
 
 concurrency:
@@ -27,15 +43,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: AI Gateway and ticket API regression tests
-        run: |
-          set -euo pipefail
-          python -m pip install --disable-pip-version-check -r backend/ticket-agent/requirements.txt
-          cd backend/ticket-agent
-          python -m unittest -v tests.py
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
