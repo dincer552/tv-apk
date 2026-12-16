@@ -169,7 +169,9 @@ private val TcGreen = Color(0xFF20A879)
 private val TcError = Color(0xFFB3261E)
 private val TcStroke = Color(0xFFD9DDE1)
 
-private enum class TcScreen { ENROLLMENT, LIST, DETAIL }
+private enum class TcScreen { ENROLLMENT, LIST, DETAIL, TICKET_LIST }
+
+private enum class TicketListCategory { ACTIVE, RESOLVED, UNANSWERED }
 
 @Composable
 fun TicketCenterScreen(
@@ -202,6 +204,7 @@ fun TicketCenterScreen(
     var connectionError by remember { mutableStateOf<String?>(null) }
     var activePage by remember { mutableStateOf<TicketPage?>(null) }
     var historyPage by remember { mutableStateOf<TicketPage?>(null) }
+    var ticketListCategory by remember { mutableStateOf<TicketListCategory?>(null) }
     var loadingLists by remember { mutableStateOf(false) }
     var listError by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<TicketDetail?>(null) }
@@ -478,12 +481,12 @@ fun TicketCenterScreen(
     }
 
     @Composable
-    fun CountChip(label: String, count: Int, color: Color) {
+    fun CountChip(label: String, count: Int, color: Color, onClick: () -> Unit) {
         Surface(
             color = color.copy(alpha = 0.13f),
             shape = RoundedCornerShape(14.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, color.copy(alpha = 0.55f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
         ) {
             Column(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(label, fontSize = 12.sp, color = color, fontWeight = FontWeight.SemiBold)
@@ -791,9 +794,18 @@ fun TicketCenterScreen(
             }
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) { CountChip("Aktif", activeCount, TcBlue) }
-                Box(Modifier.weight(1f)) { CountChip("Çözüldü", resolvedCount, TcGreen) }
-                Box(Modifier.weight(1f)) { CountChip("Cevapsız", unansweredCount, TcError) }
+                CountChip("Aktif", activeCount, TcBlue) {
+                    ticketListCategory = TicketListCategory.ACTIVE
+                    screen = TcScreen.TICKET_LIST
+                }
+                CountChip("Çözüldü", resolvedCount, TcGreen) {
+                    ticketListCategory = TicketListCategory.RESOLVED
+                    screen = TcScreen.TICKET_LIST
+                }
+                CountChip("Cevapsız", unansweredCount, TcError) {
+                    ticketListCategory = TicketListCategory.UNANSWERED
+                    screen = TcScreen.TICKET_LIST
+                }
             }
             Spacer(Modifier.height(16.dp))
             NewTicketCard()
@@ -819,6 +831,42 @@ fun TicketCenterScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
+        }
+    }
+
+    @Composable
+    fun TicketListScreen(category: TicketListCategory) {
+        val items = when (category) {
+            TicketListCategory.ACTIVE ->
+                activePage?.items?.filter { TicketStatus.isActive(it.status) } ?: emptyList()
+            TicketListCategory.RESOLVED ->
+                historyPage?.items?.filter { it.status == TicketStatus.RESOLVED } ?: emptyList()
+            TicketListCategory.UNANSWERED ->
+                historyPage?.items?.filter {
+                    it.status == TicketStatus.UNANSWERED || it.status == TicketStatus.FAILED
+                } ?: emptyList()
+        }
+        val title = when (category) {
+            TicketListCategory.ACTIVE -> "Aktif Ticketler (${items.size})"
+            TicketListCategory.RESOLVED -> "Çözülen Ticketler (${items.size})"
+            TicketListCategory.UNANSWERED -> "Cevapsız Ticketler (${items.size})"
+        }
+
+        Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("‹", fontSize = 28.sp, color = TcBlue, modifier = Modifier.clickable {
+                    ticketListCategory = null
+                    screen = TcScreen.LIST
+                })
+                Spacer(Modifier.width(10.dp))
+                Text(title, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = TcInk, modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(16.dp))
+            if (items.isEmpty()) {
+                Text("Bu kategoride ticket yok", fontSize = 12.sp, color = TcMuted)
+            } else {
+                items.forEach { ticket -> TicketRow(ticket) { openTicket(ticket) } }
+            }
         }
     }
 
@@ -996,6 +1044,7 @@ fun TicketCenterScreen(
             TcScreen.ENROLLMENT -> EnrollmentScreen()
             TcScreen.LIST -> ListScreen()
             TcScreen.DETAIL -> DetailScreen()
+            TcScreen.TICKET_LIST -> ticketListCategory?.let { TicketListScreen(it) } ?: ListScreen()
         }
       }
     }
