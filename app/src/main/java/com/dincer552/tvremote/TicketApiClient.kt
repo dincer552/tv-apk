@@ -9,6 +9,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.ForwardingSink
+import okio.buffer
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -377,7 +378,7 @@ class TicketApiClient(
                     .put("requestBytes", body.size)
                     .put("signed", signed))
             try {
-                val totalBytes = body.size
+                val totalBytes = body.size.toLong()
                 var lastProgressAt = 0L
                 fun reportProgress(written: Long) {
                     if (onProgress == null) return
@@ -403,7 +404,7 @@ class TicketApiClient(
                                     reportProgress(written)
                                 }
                             }
-                            val buffered = counting.buffered()
+                            val buffered = counting.buffer()
                             raw.writeTo(buffered)
                             buffered.emit()
                         }

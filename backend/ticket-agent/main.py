@@ -107,6 +107,82 @@ def add_event(c,ticket,kind,msg,attempt=None,level="info",payload=None):
  c.execute("INSERT INTO ticket_events(event_id,ticket_id,attempt_id,type,level,message,payload_redacted,created_at) VALUES(?,?,?,?,?,?,?,?)",
   (str(uuid.uuid4()),ticket,attempt,kind,level,redact(msg),json.dumps(redact(payload or {}),ensure_ascii=False),now()))
 
+WORKFLOW_STAGES = (
+ {"key":"code","label":"Kod güncellendi","pending":"GitHub main commit kanıtı bekleniyor."},
+ {"key":"build","label":"Build tamamlandı","pending":"GitHub Actions build kanıtı bekleniyor."},
+ {"key":"signed","label":"İmzalandı","pending":"Merkezi imza ve apksigner doğrulaması bekleniyor."},
+ {"key":"published","label":"Yayınlandı","pending":"GitHub Release ve APK asset doğrulaması bekleniyor."},
+)
+
+def workflow_snapshot(c,ticket_id,attempt_id):
+ latest={}
+ if attempt_id:
+  rows=c.execute(
+   "SELECT payload_redacted,message,created_at FROM ticket_events "
+   "WHERE ticket_id=? AND attempt_id=? AND type='workflow_stage' ORDER BY rowid",
+   (ticket_id,attempt_id)
+  ).fetchall()
+  for row in rows:
+   try:
+    payload=json.loads(row["payload_redacted"] or "{}")
+    key=str(payload.get("stage") or "")
+    if key in {x["key"] for x in WORKFLOW_STAGES}:
+     latest[key]=(payload,row["message"],row["created_at"])
+   except (ValueError,TypeError):
+    continue
+ result=[]
+ for spec in WORKFLOW_STAGES:
+  item={"key":spec["key"],"label":spec["label"],"status":"pending",
+        "message":spec["pending"],"updated_at":None,"evidence":{}}
+  saved=latest.get(spec["key"])
+  if saved:
+   payload,message,created=saved
+   status=str(payload.get("status") or "pending")
+   if status not in {"pending","running","verified","failed","blocked"}:
+    status="pending"
+   item.update({"status":status,"message":message or payload.get("message") or spec["pending"],
+                "updated_at":created,"evidence":payload.get("evidence") or {}})
+  result.append(item)
+ return result
+
+WORKFLOW_STAGES = (
+ {"key":"code","label":"Kod güncellendi","pending":"GitHub main commit kanıtı bekleniyor."},
+ {"key":"build","label":"Build tamamlandı","pending":"GitHub Actions build kanıtı bekleniyor."},
+ {"key":"signed","label":"İmzalandı","pending":"Merkezi imza ve apksigner doğrulaması bekleniyor."},
+ {"key":"published","label":"Yayınlandı","pending":"GitHub Release ve APK asset doğrulaması bekleniyor."},
+)
+
+def workflow_snapshot(c,ticket_id,attempt_id):
+ latest={}
+ if attempt_id:
+  rows=c.execute(
+   "SELECT payload_redacted,message,created_at FROM ticket_events "
+   "WHERE ticket_id=? AND attempt_id=? AND type='workflow_stage' ORDER BY rowid",
+   (ticket_id,attempt_id)
+  ).fetchall()
+  for row in rows:
+   try:
+    payload=json.loads(row["payload_redacted"] or "{}")
+    key=str(payload.get("stage") or "")
+    if key in {x["key"] for x in WORKFLOW_STAGES}:
+     latest[key]=(payload,row["message"],row["created_at"])
+   except (ValueError,TypeError):
+    continue
+ result=[]
+ for spec in WORKFLOW_STAGES:
+  item={"key":spec["key"],"label":spec["label"],"status":"pending",
+        "message":spec["pending"],"updated_at":None,"evidence":{}}
+  saved=latest.get(spec["key"])
+  if saved:
+   payload,message,created=saved
+   status=str(payload.get("status") or "pending")
+   if status not in {"pending","running","verified","failed","blocked"}:
+    status="pending"
+   item.update({"status":status,"message":message or payload.get("message") or spec["pending"],
+                "updated_at":created,"evidence":payload.get("evidence") or {}})
+  result.append(item)
+ return result
+
 def auth(h,body,required_scope):
  did=h.headers.get("X-Device-ID",""); ts=h.headers.get("X-Device-Timestamp",""); nonce=h.headers.get("X-Device-Nonce",""); sig=h.headers.get("X-Device-Signature","")
  bearer=h.headers.get("Authorization","")
@@ -280,7 +356,9 @@ class Handler(BaseHTTPRequestHandler):
     attempts=[dict(x) for x in c.execute("SELECT attempt_id,attempt_number,status,worker,started_at,ended_at,result,branch,commit_sha,created_at FROM ticket_attempts WHERE ticket_id=? ORDER BY attempt_number",(tid,))]
     artifacts=[dict(x) for x in c.execute("SELECT artifact_id,kind,url,commit_sha,apk_sha256,metadata_json,created_at FROM ticket_artifacts WHERE ticket_id=? ORDER BY rowid",(tid,))]
     for x in artifacts: x["metadata"]=json.loads(x.pop("metadata_json"))
-    return self.out(200,{"ticket":ticket,"messages":messages,"attempts":attempts,"artifacts":artifacts})
+    latest_attempt=attempts[-1]["attempt_id"] if attempts else None
+    workflow=workflow_snapshot(c,tid,latest_attempt)
+    return self.out(200,{"ticket":ticket,"messages":messages,"attempts":attempts,"artifacts":artifacts,"workflow":workflow})
    finally: c.close()
   except ai_gateway.GatewayError as e: self.out(e.status,{"error":{"code":e.code,"message":e.message}})
   except ApiError as e: self.out(e.status,{"error":{"code":e.code,"message":e.message}})

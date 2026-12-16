@@ -642,7 +642,7 @@ fun TicketCenterScreen(
                             if (includeLogs && snapshot == null) {
                                 creatingTicket = false
                                 actionError = "Tanılama kaydı hazırlanamadı: " +
-                                    (prepareError.firstOrNull()?.message ?: prepareError.firstOrNull()?.javaClass.simpleName ?: "bilinmeyen hata")
+                                    (prepareError.firstOrNull()?.message ?: prepareError.firstOrNull()?.javaClass?.simpleName ?: "bilinmeyen hata")
                                 diagnostics.record("ticket_snapshot_failed", "ERROR", "Tiket için tanılama kaydı hazırlanamadı.",
                                     details = WifiDiagnostics.exceptionDetails(prepareError.firstOrNull() ?: IllegalStateException("tanılama kaydı hazırlanamadı")))
                                 return@launch
@@ -715,7 +715,9 @@ fun TicketCenterScreen(
                         Text("➤  LOG + NOTU GÖNDER", fontWeight = FontWeight.Bold)
                     }
                 }
-                if (uploadProgress != null) {
+                val currentUploadProgress = uploadProgress
+                if (currentUploadProgress != null) {
+                    val progress = currentUploadProgress.coerceIn(0f, 1f)
                     Surface(
                         color = TcSurfaceAlt,
                         shape = RoundedCornerShape(14.dp),
@@ -723,7 +725,7 @@ fun TicketCenterScreen(
                     ) {
                         Column(Modifier.padding(12.dp)) {
                             Text(
-                                "Ticket sunucuya yükleniyor: %${(uploadProgress * 100).toInt()}",
+                                "Ticket sunucuya yükleniyor: %${(progress * 100).toInt()}",
                                 fontSize = 12.sp,
                                 color = TcInk
                             )
@@ -731,7 +733,7 @@ fun TicketCenterScreen(
                             LinearProgressIndicator(
                                 modifier = Modifier.fillMaxWidth(),
                                 color = TcAccent,
-                                progress = uploadProgress
+                                progress = progress
                             )
                         }
                     }
@@ -906,11 +908,14 @@ fun TicketCenterScreen(
         val ticket = currentDetail.ticket
         val attempts = currentDetail.attempts
         val artifacts = currentDetail.artifacts
-        val hasCode = attempts.any { !it.commit_sha.isNullOrBlank() }
-        val hasBuild = artifacts.any { it.kind.contains("apk", true) || it.kind.contains("build", true) }
-        val hasSigned = artifacts.any { (it.metadata?.keys?.any { key -> key.contains("sign", true) } == true) || it.kind.contains("signed", true) }
-        val hasRelease = artifacts.any { (it.url?.contains("release", true) == true) || it.kind.contains("release", true) }
-        val steps = listOf("Kod güncellendi" to hasCode, "Build tamamlandı" to hasBuild, "İmzalandı" to hasSigned, "Yayınlandı" to hasRelease)
+        val steps = currentDetail.workflow.ifEmpty {
+            listOf(
+                TicketWorkflowStage("code", "Kod güncellendi", "pending", "Sunucu kanıtı bekleniyor.", null, null),
+                TicketWorkflowStage("build", "Build tamamlandı", "pending", "CI build kanıtı bekleniyor.", null, null),
+                TicketWorkflowStage("signed", "İmzalandı", "pending", "APK imza doğrulaması bekleniyor.", null, null),
+                TicketWorkflowStage("published", "Yayınlandı", "pending", "GitHub Release kanıtı bekleniyor.", null, null)
+            )
+        }
 
         Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -957,21 +962,48 @@ fun TicketCenterScreen(
                     Spacer(Modifier.height(12.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         steps.forEachIndexed { index, step ->
+                            val verified = step.status == "verified"
+                            val failed = step.status == "failed" || step.status == "blocked"
+                            val running = step.status == "running"
+                            val stageColor = when {
+                                verified -> TcGreen
+                                failed -> TcError
+                                running -> TcBlue
+                                else -> TcMuted
+                            }
+                            val stageBackground = when {
+                                verified -> TcGreen.copy(alpha = .2f)
+                                failed -> TcError.copy(alpha = .12f)
+                                running -> TcBlue.copy(alpha = .12f)
+                                else -> TcSurfaceAlt
+                            }
                             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Box(Modifier.size(30.dp).clip(RoundedCornerShape(50))
-                                    .background(if (step.second) TcGreen.copy(alpha = .2f) else TcSurfaceAlt)
-                                    .border(1.dp, if (step.second) TcGreen else TcStroke, RoundedCornerShape(50)),
+                                    .background(stageBackground)
+                                    .border(1.dp, if (verified || failed || running) stageColor else TcStroke, RoundedCornerShape(50)),
                                     contentAlignment = Alignment.Center) {
-                                    Text(if (step.second) "✓" else (index + 1).toString(),
-                                        color = if (step.second) TcGreen else TcMuted, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        when {
+                                            verified -> "✓"
+                                            failed -> "!"
+                                            else -> (index + 1).toString()
+                                        },
+                                        color = stageColor, fontSize = 13.sp, fontWeight = FontWeight.Bold
+                                    )
                                 }
                                 Spacer(Modifier.height(5.dp))
-                                Text(step.first, fontSize = 9.sp, color = if (step.second) TcGreen else TcMuted,
+                                Text(step.label, fontSize = 9.sp, color = stageColor,
                                     textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2)
                             }
                         }
                     }
-                    Text("Yalnızca sunucudan gelen build/imza/yayın kayıtları tamamlandı olarak gösterilir.",
+                    steps.filter { it.status == "failed" || it.status == "blocked" }.forEach { stage ->
+                        Text(
+                            stage.label + ": " + (stage.message ?: "Aşama tamamlanamadı."),
+                            fontSize = 10.sp, color = TcError, modifier = Modifier.padding(top = 5.dp)
+                        )
+                    }
+                    Text("Yeşil tik yalnızca sunucunun doğruladığı gerçek commit, CI build, APK imzası ve Release kanıtıyla verilir.",
                         fontSize = 10.sp, color = TcMuted, modifier = Modifier.padding(top = 8.dp))
                 }
             }

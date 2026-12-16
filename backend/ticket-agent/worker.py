@@ -24,9 +24,99 @@ def event(tid, aid, kind, message, level="info", payload=None):
   c.execute("COMMIT")
  finally: c.close()
 
+WORKFLOW_STAGE_KEYS=("code","build","signed","published")
+
+def record_workflow_stage(c,tid,aid,key,status,message,evidence=None):
+ if key not in WORKFLOW_STAGE_KEYS or status not in {"pending","running","verified","failed","blocked"}:
+  raise ValueError("invalid workflow stage")
+ payload={"stage":key,"status":status,"evidence":evidence or {}}
+ previous=c.execute(
+  "SELECT payload_redacted FROM ticket_events WHERE ticket_id=? AND attempt_id=? AND type='workflow_stage' ORDER BY rowid DESC LIMIT 20",
+  (tid,aid)
+ ).fetchall()
+ for item in previous:
+  try:
+   old=json.loads(item["payload_redacted"] or "{}")
+  except (ValueError,TypeError):
+   continue
+  if old.get("stage")==key:
+   if old.get("status")==status and old.get("evidence",{})==payload["evidence"]:
+    return False
+   break
+ level="info" if status=="verified" else "error" if status=="failed" else "warning" if status=="blocked" else "info"
+ add_event(c,tid,"workflow_stage",message,aid,level,payload)
+ c.execute("UPDATE tickets SET updated_at=? WHERE ticket_id=?",(now(),tid))
+ return True
+
+def set_workflow_stage(tid,aid,key,status,message,evidence=None):
+ c=db()
+ try:
+  c.execute("BEGIN IMMEDIATE")
+  changed=record_workflow_stage(c,tid,aid,key,status,message,evidence)
+  c.execute("COMMIT")
+  return changed
+ except Exception:
+  if c.in_transaction: c.execute("ROLLBACK")
+  raise
+ finally:
+  c.close()
+
+def workflow_stage_states(c,tid,aid):
+ states={}
+ rows=c.execute(
+  "SELECT payload_redacted FROM ticket_events WHERE ticket_id=? AND attempt_id=? AND type='workflow_stage' ORDER BY rowid",
+  (tid,aid)
+ ).fetchall()
+ for row in rows:
+  try:
+   payload=json.loads(row["payload_redacted"] or "{}")
+   key=payload.get("stage")
+   if key in WORKFLOW_STAGE_KEYS:
+    states[key]=payload.get("status")
+  except (ValueError,TypeError):
+   continue
+ return states
+
+def workflow_step_status(run_status,jobs,job_name,step_name):
+ job=next((x for x in jobs if isinstance(x,dict) and x.get("name")==job_name),None)
+ if job is None:
+  return "blocked" if run_status=="completed" else "pending"
+ job_status=str(job.get("status") or "")
+ job_conclusion=str(job.get("conclusion") or "")
+ steps=job.get("steps") if isinstance(job.get("steps"),list) else []
+ step=next((x for x in steps if isinstance(x,dict) and x.get("name")==step_name),None)
+ if step is None:
+  if job_status=="completed":
+   return "failed" if job_conclusion=="success" else "blocked"
+  return "running" if job_status=="in_progress" else "pending"
+ step_status=str(step.get("status") or "")
+ conclusion=str(step.get("conclusion") or "")
+ if step_status=="completed":
+  if conclusion=="success":
+   return "verified"
+  if conclusion in {"failure","timed_out","action_required"}:
+   return "failed"
+  if conclusion in {"cancelled","skipped","neutral","stale"}:
+   return "blocked"
+ if step_status=="in_progress":
+  return "running"
+ if job_status=="completed" and job_conclusion!="success":
+  return "blocked"
+ return "pending"
+
+def mark_pipeline_blocked(c,tid,aid,after_key,message,evidence=None):
+ order=list(WORKFLOW_STAGE_KEYS)
+ try:
+  index=order.index(after_key)+1
+ except ValueError:
+  index=len(order)
+ for key in order[index:]:
+  label={"build":"Build tamamlandı","signed":"İmzalandı","published":"Yayınlandı"}.get(key,key)
+  record_workflow_stage(c,tid,aid,key,"blocked",label+": önceki aşama tamamlanmadı.",evidence or {})
+
 MAX_STREAM_LINE = 262_144
 MAX_STREAM_EVENTS = 120
-RELEASE_MONITOR_INTERVAL = 30
+RELEASE_MONITOR_INTERVAL = 60
 LAST_RELEASE_MONITOR = 0.0
 GITHUB_API = "https://api.github.com/repos/dincer552/tv-apk"
 STORE_CATALOG_URL = "https://raw.githubusercontent.com/dincer552/socialworst/main/app-catalog.json"
@@ -306,6 +396,18 @@ def set_final(tid,aid,status,summary,branch=None,sha=None,workspace=None,exit_co
   if sha:
    c.execute("INSERT INTO ticket_artifacts(artifact_id,ticket_id,attempt_id,kind,commit_sha,metadata_json,created_at) VALUES(?,?,?,?,?,?,?)",
     (str(uuid.uuid4()),tid,aid,"commit",sha,json.dumps({"branch":branch,"local_only":not bool(published_url),"published_url":published_url,"pr_number":pr_number,"publication_status":"awaiting_release" if published_url else "not_published","publish_mode":"direct_main" if branch=="main" and published_url else "not_published","exit_code":exit_code}),t))
+  if branch=="main" and sha and published_url:
+   record_workflow_stage(c,tid,aid,"code","verified","GitHub main commit doğrulandı.",{"branch":"main","commit_sha":sha,"commit_url":published_url})
+   for key,label in (("build","Build tamamlandı"),("signed","İmzalandı"),("published","Yayınlandı")):
+    record_workflow_stage(c,tid,aid,key,"pending",label+" için doğrulanmış kanıt bekleniyor.",{"commit_sha":sha})
+  else:
+   no_change="did not produce a tracked or untracked code change" in safe_summary.lower()
+   code_status="failed" if no_change else "blocked"
+   record_workflow_stage(c,tid,aid,"code",code_status,
+    "Qoder kod değişikliği üretmedi; yayın akışı durduruldu." if no_change else "GitHub main commit doğrulanmadı; kod aşaması tamamlanmadı.",
+    {"commit_sha":sha,"exit_code":exit_code})
+   mark_pipeline_blocked(c,tid,aid,"code","Kod commit'i doğrulanmadığı için sonraki adımlar engellendi.",
+    {"commit_sha":sha,"exit_code":exit_code})
   add_event(c,tid,"ticket_"+ticket_state,"Qoder attempt finished with status "+ticket_state,aid,
    "warning" if status!="resolved" else "info",{"branch":branch,"commit_sha":sha,"workspace":workspace,"exit_code":exit_code})
   c.execute("COMMIT")
@@ -615,7 +717,7 @@ def validate_store_release(catalog_data,release,minimum_version_code=1):
  }
 
 
-def fail_ticket_after_main_build(ticket_id,attempt_id,run):
+def fail_ticket_after_main_build(ticket_id,attempt_id,run,failure_stage="build",failure_message=None,evidence=None):
  c=db()
  try:
   c.execute("BEGIN IMMEDIATE")
@@ -626,17 +728,21 @@ def fail_ticket_after_main_build(ticket_id,attempt_id,run):
   stamp=now()
   conclusion=str(run.get("conclusion") or "failed")
   url=str(run.get("html_url") or "")
-  summary=("Main dalına doğrudan gönderilen commit için Android CI/build başarısız oldu. "
-           "Bu nedenle APK imzalanmadı ve yeni Release yayınlanmadı. "
-           "GitHub Actions: "+url+" (sonuç: "+conclusion+"). Ticket düzeltme gerekiyor.")
+  label={"build":"Build tamamlandı","signed":"İmzalandı","published":"Yayınlandı"}.get(failure_stage,"CI")
+  detail=failure_message or "İlgili GitHub Actions adımı başarısız oldu."
+  summary=(label+" aşaması doğrulanamadı: "+detail+" "
+           "Bu nedenle sonraki yayın aşamaları tamamlanmış sayılmadı. "
+           "GitHub Actions: "+url+" (run sonucu: "+conclusion+"). Ticket düzeltme gerekiyor.")
   c.execute("UPDATE ticket_attempts SET status='failed',ended_at=?,result=? WHERE attempt_id=?",
             (stamp,summary,attempt_id))
   c.execute("UPDATE tickets SET status='failed',updated_at=? WHERE ticket_id=?",(stamp,ticket_id))
   c.execute("INSERT INTO ticket_messages(message_id,ticket_id,sender,kind,body,created_at) VALUES(?,?,?,?,?,?)",
-            (str(uuid.uuid4()),ticket_id,"agent","build_failed",summary,stamp))
-  payload={"workflow_run_id":run.get("id"),"workflow_run_url":url,"conclusion":conclusion}
-  add_event(c,ticket_id,"main_build_failed","Main build failed; no APK Release was published",
-            attempt_id,"error",payload)
+            (str(uuid.uuid4()),ticket_id,"agent","pipeline_failed",summary,stamp))
+  payload={"workflow_run_id":run.get("id"),"workflow_run_url":url,"conclusion":conclusion,
+           "failure_stage":failure_stage,"evidence":evidence or {}}
+  record_workflow_stage(c,ticket_id,attempt_id,failure_stage,"failed",label+": "+detail,payload)
+  mark_pipeline_blocked(c,ticket_id,attempt_id,failure_stage,"Önceki yayın aşaması başarısız oldu.",payload)
+  add_event(c,ticket_id,"pipeline_stage_failed",summary,attempt_id,"error",payload)
   c.execute("COMMIT")
   return True
  except Exception:
@@ -654,8 +760,17 @@ def resolve_ticket_from_release(ticket_id,attempt_id,branch,commit_sha,run,relea
   if not row or row["status"]!="validating" or not attempt or attempt["status"] not in {"needs_user","validating"}:
    c.execute("ROLLBACK")
    return False
+  required=workflow_stage_states(c,ticket_id,attempt_id)
+  if any(required.get(key)!="verified" for key in WORKFLOW_STAGE_KEYS):
+   c.execute("ROLLBACK")
+   return False
+  if (branch!="main" or run.get("event")!="push" or run.get("head_branch")!="main"
+      or run.get("head_sha")!=commit_sha
+      or release_info.get("tag")!="v1.0."+str(int(run.get("run_number") or 0))):
+   c.execute("ROLLBACK")
+   return False
   stamp=now()
-  summary=("İstenen kod değişikliği doğrudan main dalına gönderildi. Main build ve merkezi OIDC imzalama başarılı. "
+  summary=("İstenen kod değişikliği doğrudan main dalına gönderildi. Main build, merkezi OIDC imzası ve apksigner doğrulaması başarılı. "
            "My App Store kataloğu dincer552/tv-apk / tv-remote.apk eşleşmesini doğruladı; "
            "Store'un kullandığı GitHub Releases API'sinde "+release_info["tag"]+" sürümü ve SHA-256 bulundu. "
            "İndirme: "+release_info["download_url"]+"\nSHA-256: "+release_info["sha256"]+
@@ -693,7 +808,7 @@ def resolve_ticket_from_release(ticket_id,attempt_id,branch,commit_sha,run,relea
   c.close()
 
 def check_pending_releases():
- """Resolve a ticket only after its direct main push has a successful signed Release visible to My App Store."""
+ """Verify exact main commit -> CI build -> OIDC signing -> exact Release asset before resolving."""
  global LAST_RELEASE_MONITOR
  if time.monotonic()-LAST_RELEASE_MONITOR<RELEASE_MONITOR_INTERVAL:
   return
@@ -708,6 +823,7 @@ def check_pending_releases():
    JOIN ticket_artifacts ar ON ar.attempt_id=a.attempt_id AND ar.kind='commit'
    WHERE t.status='validating'
      AND a.status IN ('needs_user','validating')
+     AND a.attempt_number=(SELECT MAX(a2.attempt_number) FROM ticket_attempts a2 WHERE a2.ticket_id=t.ticket_id)
    ORDER BY t.updated_at ASC LIMIT 10""")]
  finally:
   c.close()
@@ -726,32 +842,106 @@ def check_pending_releases():
    runs=github_json(GITHUB_API+"/actions/runs?"+query).get("workflow_runs",[])
    matching=[x for x in runs if isinstance(x,dict)
       and int(x.get("workflow_id") or 0)==TV_REMOTE_WORKFLOW_ID
-      and x.get("event")=="push" and x.get("head_sha")==commit_sha]
+      and x.get("event")=="push" and x.get("head_sha")==commit_sha
+      and x.get("head_branch")=="main"]
    matching.sort(key=lambda x:int(x.get("run_number") or 0),reverse=True)
-   successful=[x for x in matching if x.get("status")=="completed" and x.get("conclusion")=="success"]
-   if not successful:
-    finished=[x for x in matching if x.get("status")=="completed"]
-    if finished:
-     if fail_ticket_after_main_build(row["ticket_id"],row["attempt_id"],finished[0]):
-      log("Ticket "+row["ticket_id"]+" failed because main build did not pass")
+   if not matching:
+    set_workflow_stage(row["ticket_id"],row["attempt_id"],"build","pending",
+                       "GitHub Actions main build run henüz görünür değil.",{"commit_sha":commit_sha})
     continue
-   run=successful[0]
-   tag="v1.0."+str(int(run.get("run_number") or 0))
-   if tag=="v1.0.0":
+   run=matching[0]
+   jobs=github_json(GITHUB_API+"/actions/runs/"+str(int(run["id"]))+"/jobs?per_page=100").get("jobs",[])
+   run_status=str(run.get("status") or "")
+   run_result=str(run.get("conclusion") or "")
+   build_state=workflow_step_status(run_status,jobs,"Build and validate TV Remote","Unit tests and APK builds")
+   sign_state=workflow_step_status(run_status,jobs,"Sign and publish TV Remote","Sign APK with persistent TV Remote key")
+   publish_ci_state=workflow_step_status(run_status,jobs,"Sign and publish TV Remote","Publish signed release")
+   run_evidence={"workflow_run_id":run.get("id"),"run_number":run.get("run_number"),
+                 "workflow_run_url":run.get("html_url"),"commit_sha":commit_sha,
+                 "event":run.get("event"),"head_branch":run.get("head_branch")}
+   build_job=next((x for x in jobs if isinstance(x,dict) and x.get("name")=="Build and validate TV Remote"),{})
+   build_step=next((x for x in (build_job.get("steps") or []) if isinstance(x,dict) and x.get("name")=="Unit tests and APK builds"),{})
+   sign_job=next((x for x in jobs if isinstance(x,dict) and x.get("name")=="Sign and publish TV Remote"),{})
+   sign_step=next((x for x in (sign_job.get("steps") or []) if isinstance(x,dict) and x.get("name")=="Sign APK with persistent TV Remote key"),{})
+   publish_step=next((x for x in (sign_job.get("steps") or []) if isinstance(x,dict) and x.get("name")=="Publish signed release"),{})
+   build_evidence={**run_evidence,"job_id":build_job.get("id"),"job_status":build_job.get("status"),
+                   "job_conclusion":build_job.get("conclusion"),"step_name":build_step.get("name"),
+                   "step_status":build_step.get("status"),"step_conclusion":build_step.get("conclusion")}
+   sign_evidence={**run_evidence,"job_id":sign_job.get("id"),"job_status":sign_job.get("status"),
+                  "job_conclusion":sign_job.get("conclusion"),"step_name":sign_step.get("name"),
+                  "step_status":sign_step.get("status"),"step_conclusion":sign_step.get("conclusion"),
+                  "verification":"apksigner verify --verbose is executed in this signing step"}
+   publish_evidence={**run_evidence,"step_name":publish_step.get("name"),
+                     "step_status":publish_step.get("status"),"step_conclusion":publish_step.get("conclusion")}
+   set_workflow_stage(row["ticket_id"],row["attempt_id"],"build",build_state,
+                      "Build CI adımı: "+build_state+".",build_evidence)
+   if build_state=="failed":
+    fail_ticket_after_main_build(row["ticket_id"],row["attempt_id"],run,"build",
+                                 "Unit tests and APK builds adımı başarısız oldu.",build_evidence)
     continue
+   if build_state!="verified":
+    if build_state=="blocked" and run_status=="completed":
+     fail_ticket_after_main_build(row["ticket_id"],row["attempt_id"],run,"build",
+                                  "Beklenen build job/step başarı kanıtı bulunamadı.",build_evidence)
+    else:
+     set_workflow_stage(row["ticket_id"],row["attempt_id"],"signed","blocked",
+                        "Build başarılı olmadığı için imza aşamasına geçilmedi.",build_evidence)
+     set_workflow_stage(row["ticket_id"],row["attempt_id"],"published","blocked",
+                        "Build başarılı olmadığı için yayın aşamasına geçilmedi.",build_evidence)
+    continue
+   set_workflow_stage(row["ticket_id"],row["attempt_id"],"signed",sign_state,
+                      "Merkezi OIDC imza ve apksigner doğrulama adımı: "+sign_state+".",sign_evidence)
+   if sign_state=="failed":
+    fail_ticket_after_main_build(row["ticket_id"],row["attempt_id"],run,"signed",
+                                 "Sign APK with persistent TV Remote key adımı başarısız oldu.",sign_evidence)
+    continue
+   if sign_state!="verified":
+    set_workflow_stage(row["ticket_id"],row["attempt_id"],"published","blocked" if sign_state=="blocked" else "pending",
+                       "APK imzası doğrulanmadan release tamamlanamaz.",sign_evidence)
+    if sign_state=="blocked" and run_status=="completed":
+     fail_ticket_after_main_build(row["ticket_id"],row["attempt_id"],run,"signed",
+                                  "Beklenen imza/apksigner doğrulama adımı başarılı değil.",sign_evidence)
+    continue
+   # The workflow's publish step must also succeed; the step alone is not enough
+   # until the exact release tag and APK digest are visible through GitHub Releases.
+   if publish_ci_state=="failed":
+    fail_ticket_after_main_build(row["ticket_id"],row["attempt_id"],run,"published",
+                                 "Publish signed release adımı başarısız oldu.",publish_evidence)
+    continue
+   if publish_ci_state!="verified":
+    set_workflow_stage(row["ticket_id"],row["attempt_id"],"published","pending",
+                       "CI imzalama başarılı; GitHub Release yayın adımı bekleniyor.",publish_evidence)
+    continue
+   run_number=int(run.get("run_number") or 0)
+   if run_number<=0:
+    set_workflow_stage(row["ticket_id"],row["attempt_id"],"published","failed",
+                       "GitHub Actions run_number geçersiz.",run_evidence)
+    continue
+   tag="v1.0."+str(run_number)
    release=github_json(GITHUB_API+"/releases/tags/"+tag)
    if catalog_data is None:
     with urllib.request.urlopen(urllib.request.Request(STORE_CATALOG_URL,headers={"User-Agent":"tv-ticket-release-monitor/1.0"}),timeout=15) as response:
      catalog_data=json.loads(response.read(500_000).decode("utf-8"))
-   release_info=validate_store_release(catalog_data,release,int(run.get("run_number") or 1))
+   release_info=validate_store_release(catalog_data,release,run_number)
    if not release_info or release_info["tag"]!=tag:
+    set_workflow_stage(row["ticket_id"],row["attempt_id"],"published","running",
+                       "CI yayın adımı başarılı; doğru APK asset ve SHA-256 henüz doğrulanamadı.",publish_evidence)
     continue
    latest=github_json(GITHUB_API+"/releases/latest")
-   latest_info=validate_store_release(catalog_data,latest,release_info["version_code"])
-   if not latest_info or latest_info["version_code"]<release_info["version_code"]:
+   latest_info=validate_store_release(catalog_data,latest,run_number)
+   if not latest_info or latest_info["tag"]!=tag:
+    set_workflow_stage(row["ticket_id"],row["attempt_id"],"published","running",
+                       "Release asset doğrulandı; My App Store'un latest Release kaydı henüz bu etiketi göstermiyor.",publish_evidence)
     continue
-   if resolve_ticket_from_release(row["ticket_id"],row["attempt_id"],"main",commit_sha,run,latest_info):
-    log("Ticket "+row["ticket_id"]+" resolved after My App Store release "+latest_info["tag"])
+   published_evidence={**publish_evidence,"release_tag":tag,"release_url":release_info["release_url"],
+                       "asset_name":release_info["asset_name"],"download_url":release_info["download_url"],
+                       "sha256":release_info["sha256"],"version_code":release_info["version_code"],
+                       "version_name":release_info["version_name"],"store_contract_verified":True}
+   set_workflow_stage(row["ticket_id"],row["attempt_id"],"published","verified",
+                      "Doğru GitHub Release, tv-remote.apk ve SHA-256 doğrulandı.",published_evidence)
+   # Re-read and require all four persisted evidence stages before resolve.
+   if resolve_ticket_from_release(row["ticket_id"],row["attempt_id"],"main",commit_sha,run,release_info):
+    log("Ticket "+row["ticket_id"]+" resolved after verified signed Release "+tag)
   except urllib.error.HTTPError as exc:
    if exc.code in (403,429):
     log("My App Store release monitor paused by GitHub rate limit (HTTP "+str(exc.code)+")")

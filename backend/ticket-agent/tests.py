@@ -214,6 +214,34 @@ class ApiTests(unittest.TestCase):
   self.assertEqual(status,200); self.assertIn("/v1/tickets/{id}/events",spec["paths"])
   self.assertIn("/v1/ai/auth",spec["paths"])
 
+ def test_ticket_detail_exposes_only_recorded_workflow_evidence(self):
+  status,created=self.create("workflow-read-key")
+  self.assertEqual(status,201)
+  tid=created["ticket"]["ticket_id"]
+  status,detail=self.call("GET","/v1/tickets/"+tid)
+  self.assertEqual(status,200)
+  self.assertEqual([x["status"] for x in detail["workflow"]],["pending"]*4)
+  aid=detail["attempts"][0]["attempt_id"]
+  self.assertTrue(worker.set_workflow_stage(tid,aid,"code","verified","Main commit verified",{"commit_sha":"a"*40}))
+  self.assertFalse(worker.set_workflow_stage(tid,aid,"code","verified","Main commit verified",{"commit_sha":"a"*40}))
+  status,detail=self.call("GET","/v1/tickets/"+tid)
+  self.assertEqual(status,200)
+  self.assertEqual(detail["workflow"][0]["status"],"verified")
+  self.assertEqual(detail["workflow"][1]["status"],"pending")
+
+ def test_no_code_change_fails_ticket_and_blocks_all_publication_stages(self):
+  status,created=self.create("workflow-no-diff-key")
+  self.assertEqual(status,201)
+  tid=created["ticket"]["ticket_id"]
+  status,detail=self.call("GET","/v1/tickets/"+tid)
+  aid=detail["attempts"][0]["attempt_id"]
+  worker.set_final(tid,aid,"failed","Qoder did not produce a tracked or untracked code change.",branch="main",exit_code=0)
+  status,detail=self.call("GET","/v1/tickets/"+tid)
+  self.assertEqual(status,200)
+  self.assertEqual(detail["ticket"]["status"],"failed")
+  self.assertEqual([x["status"] for x in detail["workflow"]],["failed","blocked","blocked","blocked"])
+  self.assertNotEqual(detail["ticket"]["status"],"resolved")
+
 class WorkerStreamTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory()
@@ -321,6 +349,7 @@ class WorkerStreamTests(unittest.TestCase):
   self.assertEqual(count,1)
 
 
+
 class ReleaseMonitorTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory()
@@ -382,9 +411,35 @@ class ReleaseMonitorTests(unittest.TestCase):
   c.close()
   self.assertIsNone(worker.claim())
 
+ def add_verified_stages(self):
+  for key in worker.WORKFLOW_STAGE_KEYS:
+   worker.set_workflow_stage(self.tid,self.aid,key,"verified",key+" verified",{"test_evidence":True})
+
+ def test_resolve_ticket_rejects_release_without_all_stage_evidence(self):
+  info=worker.validate_store_release(self.catalog(),self.release(),160)
+  run={"id":1234,"run_number":160,"event":"push","head_branch":"main",
+       "head_sha":"a"*40,"html_url":"https://github.com/dincer552/tv-apk/actions/runs/1234"}
+  self.assertFalse(worker.resolve_ticket_from_release(self.tid,self.aid,"main","a"*40,run,info))
+  c=main.db()
+  ticket=c.execute("SELECT status FROM tickets WHERE ticket_id=?",(self.tid,)).fetchone()
+  c.close()
+  self.assertEqual(ticket["status"],"validating")
+
+ def test_workflow_step_status_requires_completed_success_job_and_step(self):
+  jobs=[{"name":"Build and validate TV Remote","status":"completed","conclusion":"success",
+         "steps":[{"name":"Unit tests and APK builds","status":"completed","conclusion":"success"}]}]
+  self.assertEqual(worker.workflow_step_status("completed",jobs,"Build and validate TV Remote","Unit tests and APK builds"),"verified")
+  jobs[0]["steps"][0]["conclusion"]="failure"
+  self.assertEqual(worker.workflow_step_status("completed",jobs,"Build and validate TV Remote","Unit tests and APK builds"),"failed")
+  jobs[0]["steps"][0]["conclusion"]="skipped"
+  self.assertEqual(worker.workflow_step_status("completed",jobs,"Build and validate TV Remote","Unit tests and APK builds"),"blocked")
+  self.assertEqual(worker.workflow_step_status("in_progress",[], "Build and validate TV Remote","Unit tests and APK builds"),"pending")
+
  def test_resolve_ticket_only_after_store_release_is_verified(self):
   info=worker.validate_store_release(self.catalog(),self.release(),160)
-  run={"id":1234,"run_number":160,"html_url":"https://github.com/dincer552/tv-apk/actions/runs/1234"}
+  run={"id":1234,"run_number":160,"event":"push","head_branch":"main",
+       "head_sha":"a"*40,"html_url":"https://github.com/dincer552/tv-apk/actions/runs/1234"}
+  self.add_verified_stages()
   changed=worker.resolve_ticket_from_release(self.tid,self.aid,"main","a"*40,run,info)
   self.assertTrue(changed)
   c=main.db()

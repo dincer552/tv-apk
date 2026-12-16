@@ -38,11 +38,21 @@ data class TicketArtifact(
     val metadata: Map<String, Any?>?
 )
 
+data class TicketWorkflowStage(
+    val key: String,
+    val label: String,
+    val status: String,
+    val message: String?,
+    val updated_at: String?,
+    val evidence: Map<String, Any?>?
+)
+
 data class TicketDetail(
     val ticket: Ticket,
     val messages: List<TicketMessage>,
     val attempts: List<TicketAttempt>,
-    val artifacts: List<TicketArtifact>
+    val artifacts: List<TicketArtifact>,
+    val workflow: List<TicketWorkflowStage> = emptyList()
 )
 
 data class TicketPage(val items: List<Ticket>, val total: Int)
@@ -139,12 +149,27 @@ fun JSONObject.toTicketPage(): TicketPage = TicketPage(
     total = optInt("total", -1)
 )
 
+private fun JSONObject.toTicketWorkflowStage(): TicketWorkflowStage {
+    val evidence = optJSONObject("evidence")?.let { obj ->
+        obj.keys().asSequence().associateWith { obj.opt(it) }
+    }
+    return TicketWorkflowStage(
+        key = optString("key", ""),
+        label = optString("label", ""),
+        status = optString("status", "pending"),
+        message = optStringNull("message"),
+        updated_at = optStringNull("updated_at"),
+        evidence = evidence
+    )
+}
+
 fun JSONObject.toTicketDetail(): TicketDetail = TicketDetail(
     ticket = optJSONObject("ticket")?.toTicket()
         ?: Ticket("", "Tiket", "unknown", null, null, null),
     messages = (optJSONArray("messages") ?: JSONArray()).toJsonObjects().map { it.toMessage() },
     attempts = (optJSONArray("attempts") ?: JSONArray()).toJsonObjects().map { it.toAttempt() },
-    artifacts = (optJSONArray("artifacts") ?: JSONArray()).toJsonObjects().map { it.toArtifact() }
+    artifacts = (optJSONArray("artifacts") ?: JSONArray()).toJsonObjects().map { it.toArtifact() },
+    workflow = (optJSONArray("workflow") ?: JSONArray()).toJsonObjects().map { it.toTicketWorkflowStage() }
 )
 
 fun JSONObject.toTicketEvents(): TicketEvents = TicketEvents(
