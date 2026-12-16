@@ -358,11 +358,10 @@ class WifiDiagnostics(
             .put("detectedPatterns", findings)
             .put("sessions", sessions)
             .put("events", events)
-            .put("failureEvents", failures)
-            .put("networkEvents", wifiTransitions)
             .put("privacyNote", "Pairing tokens, authorization headers, cookies, WebSocket URLs and remote-key payloads are not exported. Local network interface and route details are included to diagnose TV reachability.")
-        // Keep full aggregate summaries but bound the UTF-8 upload size. Unicode
-        // diagnostic text can occupy up to four bytes per character.
+        // Compact (non-pretty) JSON and no duplicated sub-arrays keep the UTF-8
+        // upload small; text is bounded below so a large log history cannot
+        // freeze the UI or oversize the ticket request.
         val maxExportBytes = 300 * 1024
         var droppedEvents = 0
         fun exportBytes(): ByteArray = root.toString().toByteArray(Charsets.UTF_8)
@@ -382,7 +381,7 @@ class WifiDiagnostics(
                 .put("uploadSizeLimited", true)
                 .put("eventsDroppedForUpload", droppedEvents)
         }
-        return root.toString(2)
+        return root.toString()
     }
 
     fun currentNetworkDetails(): JSONObject {

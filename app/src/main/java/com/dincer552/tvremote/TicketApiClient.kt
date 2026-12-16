@@ -8,6 +8,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.ForwardingSink
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
@@ -170,7 +171,12 @@ class TicketApiClient(
         )
     }
 
-    fun createTicket(note: String, logSnapshot: String?, callback: Callback<String>) {
+    fun createTicket(
+        note: String,
+        logSnapshot: String?,
+        callback: Callback<String>,
+        onProgress: ((written: Long, total: Long) -> Unit)? = null
+    ) {
         val device = org.json.JSONObject()
             .put("manufacturer", android.os.Build.MANUFACTURER)
             .put("model", android.os.Build.MODEL)
@@ -187,6 +193,7 @@ class TicketApiClient(
                 .put("appVersion", appVersion()))
         call("POST", "/v1/tickets", body,
             extraHeaders = mapOf("Idempotency-Key" to UUID.randomUUID().toString()),
+            onProgress = onProgress,
             onResponse = { response ->
                 when (response.code) {
                     200, 201, 202 -> {
@@ -206,7 +213,13 @@ class TicketApiClient(
 
     data class TicketAttachment(val fileName: String, val contentType: String, val bytes: ByteArray)
 
-    fun createTicketWithImages(note: String, logSnapshot: String?, attachments: List<TicketAttachment>, callback: Callback<String>) {
+    fun createTicketWithImages(
+        note: String,
+        logSnapshot: String?,
+        attachments: List<TicketAttachment>,
+        callback: Callback<String>,
+        onProgress: ((written: Long, total: Long) -> Unit)? = null
+    ) {
         require(attachments.isNotEmpty())
         val device = org.json.JSONObject()
             .put("manufacturer", android.os.Build.MANUFACTURER)
@@ -243,6 +256,7 @@ class TicketApiClient(
                 .put("appVersion", appVersion()))
         call("POST", "/v1/tickets", body, contentType = contentType,
             extraHeaders = mapOf("Idempotency-Key" to UUID.randomUUID().toString()),
+            onProgress = onProgress,
             onResponse = { response ->
                 when (response.code) {
                     200, 201, 202 -> {
@@ -348,6 +362,7 @@ class TicketApiClient(
         contentType: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
         signed: Boolean = true,
+        onProgress: ((written: Long, total: Long) -> Unit)? = null,
         onResponse: (TicketHttpResponse) -> Unit,
         onFailure: (TicketApiException) -> Unit
     ) {
@@ -362,8 +377,38 @@ class TicketApiClient(
                     .put("requestBytes", body.size)
                     .put("signed", signed))
             try {
+                val totalBytes = body.size
+                var lastProgressAt = 0L
+                fun reportProgress(written: Long) {
+                    if (onProgress == null) return
+                    val now = SystemClock.elapsedRealtime()
+                    val done = totalBytes > 0 && written >= totalBytes
+                    if (!done && now - lastProgressAt < 200) return
+                    lastProgressAt = now
+                    mainHandler.post { onProgress(written, totalBytes) }
+                }
                 val builder = Request.Builder().url("$TICKET_API_BASE_URL$pathAndQuery").header("Accept", "application/json")
-                val requestBody = if (method == "GET" || method == "HEAD") null else body.toRequestBody((contentType?.toMediaType() ?: jsonMediaType))
+                val requestBody = if (method == "GET" || method == "HEAD") null else {
+                    val raw = body.toRequestBody((contentType?.toMediaType() ?: jsonMediaType))
+                    if (onProgress == null) raw
+                    else object : okhttp3.RequestBody() {
+                        override fun contentType() = raw.contentType()
+                        override fun contentLength(): Long = raw.contentLength()
+                        override fun writeTo(sink: okio.BufferedSink) {
+                            val counting = object : ForwardingSink(sink) {
+                                private var written = 0L
+                                override fun write(source: okio.Buffer, byteCount: Long) {
+                                    super.write(source, byteCount)
+                                    written += byteCount
+                                    reportProgress(written)
+                                }
+                            }
+                            val buffered = counting.buffered()
+                            raw.writeTo(buffered)
+                            buffered.emit()
+                        }
+                    }
+                }
                 builder.method(method, requestBody)
                 if (body.isNotEmpty()) builder.header("Content-Type", contentType ?: "application/json; charset=utf-8")
                 if (signed) {

@@ -388,23 +388,38 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun sendWifiDiagnostics() {
-        val snapshot = wifiDiagnostics.exportJson(
-            wifiPreferences.getString("host", null),
-            !wifiPreferences.getString("token", null).isNullOrBlank(),
-            wifiPreferences.getBoolean("token_rejected", false)
-        )
+        val context = this@MainActivity
         wifiDiagnostics.record("vm_log_upload_started", "INFO", "Kullanıcı TV kumanda loglarını merkezi VM'ye göndermeyi başlattı.")
-        VmLogSender.send(this, snapshot) { result ->
-            result.onSuccess { count ->
-                wifiDiagnostics.record("vm_log_upload_success", "INFO", "Merkezi VM'ye $count tanılama olayı gönderildi.")
-                Toast.makeText(this, "Loglar VM'ye gönderildi ($count olay).", Toast.LENGTH_LONG).show()
-            }.onFailure { error ->
-                wifiDiagnostics.record("vm_log_upload_failed", "ERROR", "Merkezi VM'ye log gönderilemedi.",
-                    details = WifiDiagnostics.exceptionDetails(error))
-                Toast.makeText(this, "Log gönderilemedi: ${error.message}", Toast.LENGTH_LONG).show()
+        // Tanılama kaydı (exportJson) büyük bir JSON oluşturur; ana iş parçacığında
+        // çalıştırıldığında UI donması/ANR riski olur, bu yüzden arka planda hazırlanır.
+        Thread({
+            val snapshot = runCatching {
+                wifiDiagnostics.exportJson(
+                    wifiPreferences.getString("host", null),
+                    !wifiPreferences.getString("token", null).isNullOrBlank(),
+                    wifiPreferences.getBoolean("token_rejected", false)
+                )
+            }.getOrNull()
+            if (snapshot == null) {
+                mainHandler.post {
+                    Toast.makeText(context, "Tanılama kaydı hazırlanamadı.", Toast.LENGTH_LONG).show()
+                }
+                return@Thread
             }
-            wifiDiagnosticsVersion.intValue++
-        }
+            VmLogSender.send(context, snapshot) { result ->
+                mainHandler.post {
+                    result.onSuccess { count ->
+                        wifiDiagnostics.record("vm_log_upload_success", "INFO", "Merkezi VM'ye $count tanılama olayı gönderildi.")
+                        Toast.makeText(context, "Loglar VM'ye gönderildi ($count olay).", Toast.LENGTH_LONG).show()
+                    }.onFailure { error ->
+                        wifiDiagnostics.record("vm_log_upload_failed", "ERROR", "Merkezi VM'ye log gönderilemedi.",
+                            details = WifiDiagnostics.exceptionDetails(error))
+                        Toast.makeText(context, "Log gönderilemedi: ${error.message}", Toast.LENGTH_LONG).show()
+                    }
+                    wifiDiagnosticsVersion.intValue++
+                }
+            }
+        }, "tv-wifi-log-upload").apply { isDaemon = true; start() }
     }
 
     private fun resetWifiPairing() {

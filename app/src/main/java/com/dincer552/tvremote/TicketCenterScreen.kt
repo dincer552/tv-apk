@@ -234,6 +234,7 @@ fun TicketCenterScreen(
     val ticketScope = rememberCoroutineScope()
     var creatingTicket by remember { mutableStateOf(false) }
     var ticketSubmitMessage by remember { mutableStateOf<String?>(null) }
+    var uploadProgress by remember { mutableStateOf<Float?>(null) }
 
     val shouldEnroll = !TicketDeviceKeys.isRegistered(context)
     var screen by remember { mutableStateOf(if (shouldEnroll) TcScreen.ENROLLMENT else TcScreen.LIST) }
@@ -631,24 +632,28 @@ fun TicketCenterScreen(
                             "ticket_create_tapped", "INFO", "Kullanıcı LOG + NOTU GÖNDER düğmesine bastı.",
                             details = JSONObject().put("noteChars", note.length).put("includeLogs", includeLogs)
                         )
-                        val snapshot = runCatching {
-                            if (includeLogs) diagnostics.exportJson(tvHost, savedTokenPresent, savedTokenRejected) else null
-                        }.getOrElse { error ->
-                            creatingTicket = false
-                            actionError = "Tanılama kaydı hazırlanamadı: " + (error.message ?: error.javaClass.simpleName)
-                            diagnostics.record("ticket_snapshot_failed", "ERROR", "Tiket için tanılama kaydı hazırlanamadı.",
-                                details = WifiDiagnostics.exceptionDetails(error))
-                            null
-                        }
-                        if (includeLogs && snapshot == null) {
-                            creatingTicket = false
-                        } else {
+                        ticketScope.launch {
+                            val prepareError = mutableListOf<Throwable>()
+                            val snapshot: String? = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    if (includeLogs) diagnostics.exportJson(tvHost, savedTokenPresent, savedTokenRejected) else null
+                                }.onFailure { prepareError.add(it) }.getOrNull()
+                            }
+                            if (includeLogs && snapshot == null) {
+                                creatingTicket = false
+                                actionError = "Tanılama kaydı hazırlanamadı: " +
+                                    (prepareError.firstOrNull()?.message ?: prepareError.firstOrNull()?.javaClass.simpleName ?: "bilinmeyen hata")
+                                diagnostics.record("ticket_snapshot_failed", "ERROR", "Tiket için tanılama kaydı hazırlanamadı.",
+                                    details = WifiDiagnostics.exceptionDetails(prepareError.firstOrNull() ?: IllegalStateException("tanılama kaydı hazırlanamadı")))
+                                return@launch
+                            }
                             diagnostics.record("ticket_snapshot_ready", "INFO", "Tiket tanılama kaydı hazırlandı.",
                                 details = JSONObject().put("included", snapshot != null)
                                     .put("snapshotBytes", snapshot?.toByteArray(Charsets.UTF_8)?.size ?: 0))
                             val callback = object : TicketApiClient.Callback<String> {
                                 override fun onSuccess(data: String) {
                                     creatingTicket = false
+                                    uploadProgress = null
                                     description = ""
                                     selectedImages = emptyList()
                                     ticketSubmitMessage = "Ticket oluşturuldu ve VM kuyruğuna alındı."
@@ -658,6 +663,7 @@ fun TicketCenterScreen(
                                 }
                                 override fun onFailure(error: TicketApiException) {
                                     creatingTicket = false
+                                    uploadProgress = null
                                     actionError = error.message
                                     ticketSubmitMessage = null
                                     diagnostics.record("ticket_create_failed", "ERROR", "Ticket oluşturma işlemi başarısız oldu.",
@@ -666,30 +672,33 @@ fun TicketCenterScreen(
                                             .put("errorMessage", error.message.take(180)))
                                 }
                             }
+                            val onProgress = { written: Long, total: Long ->
+                                uploadProgress = if (total > 0) written.toFloat() / total else null
+                            }
                             if (selectedImages.isEmpty()) {
-                                client.createTicket(note, snapshot, callback)
+                                client.createTicket(note, snapshot, callback, onProgress = onProgress)
                             } else {
                                 val imageUris = selectedImages.toList()
-                                ticketScope.launch {
-                                    try {
-                                        val attachments = withContext(Dispatchers.IO) {
-                                            imageUris.map { prepareTicketImage(context, it) }
-                                        }
-                                        diagnostics.record(
-                                            "ticket_images_ready", "INFO", "Ticket görselleri yüklenecek şekilde hazırlandı.",
-                                            details = JSONObject().put("imageCount", attachments.size)
-                                                .put("totalImageBytes", attachments.sumOf { it.bytes.size })
-                                        )
-                                        client.createTicketWithImages(note, snapshot, attachments, callback)
-                                    } catch (error: Exception) {
-                                        creatingTicket = false
-                                        actionError = error.message ?: "Resimler hazırlanamadı."
-                                        diagnostics.record(
-                                            "ticket_images_prepare_failed", "ERROR", "Ticket görselleri hazırlanamadı.",
-                                            details = WifiDiagnostics.exceptionDetails(error)
-                                        )
+                                val attachments: List<TicketApiClient.TicketAttachment> = try {
+                                    withContext(Dispatchers.IO) {
+                                        imageUris.map { prepareTicketImage(context, it) }
                                     }
+                                } catch (error: Exception) {
+                                    creatingTicket = false
+                                    uploadProgress = null
+                                    actionError = error.message ?: "Resimler hazırlanamadı."
+                                    diagnostics.record(
+                                        "ticket_images_prepare_failed", "ERROR", "Ticket görselleri hazırlanamadı.",
+                                        details = WifiDiagnostics.exceptionDetails(error)
+                                    )
+                                    return@launch
                                 }
+                                diagnostics.record(
+                                    "ticket_images_ready", "INFO", "Ticket görselleri yüklenecek şekilde hazırlandı.",
+                                    details = JSONObject().put("imageCount", attachments.size)
+                                        .put("totalImageBytes", attachments.sumOf { it.bytes.size })
+                                )
+                                client.createTicketWithImages(note, snapshot, attachments, callback, onProgress = onProgress)
                             }
                         }
                     },
@@ -704,6 +713,27 @@ fun TicketCenterScreen(
                         Text("GÖNDERİLİYOR…")
                     } else {
                         Text("➤  LOG + NOTU GÖNDER", fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (uploadProgress != null) {
+                    Surface(
+                        color = TcSurfaceAlt,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(
+                                "Ticket sunucuya yükleniyor: %${(uploadProgress * 100).toInt()}",
+                                fontSize = 12.sp,
+                                color = TcInk
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = TcAccent,
+                                progress = uploadProgress
+                            )
+                        }
                     }
                 }
                 if (ticketSubmitMessage != null) {
