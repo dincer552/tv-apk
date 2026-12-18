@@ -491,8 +491,18 @@ class SamsungWifiClient(
                         )
                         if (httpCode == 401 || httpCode == 403) {
                             rejectSavedToken(generation, "TV WebSocket HTTP $httpCode ile erişimi reddetti.", "http_$httpCode")
-                        } else {
+                        } else if (approved) {
                             scheduleReconnect(generation, t.message ?: "Wi-Fi bağlantısı kesildi.")
+                        } else {
+                            // Henüz onaylı bir eşleşme yok: ilk eşleştirme sırasında
+                            // bağlantı koptu. Otomatik yeniden bağlanma yok, çünkü
+                            // yeniden bağlanmak için bir token gerekiyor; kullanıcı
+                            // TV'de "İzin Ver" onaylayıp tekrar bağlanmalı. Ham WebSocket
+                            // hata metni (örn. "Code 1005") doğrudan Failed durumuna
+                            // taşınmamalı.
+                            publishState(SamsungWifiState.Failed(
+                                "Samsung TV bağlantısı kurulamadı. Lütfen Wi-Fi ile aynı ağda olduğunuzdan emin olun, TV ekranındaki eşleşme onayını verin ve tekrar bağlanın."
+                            ))
                         }
                     }
 
@@ -533,7 +543,15 @@ class SamsungWifiClient(
                 log("websocket_create_exception", "ERROR", "WebSocket istemcisi oluşturulamadı.",
                     host = currentHost, session = generation, tokenPresent = !token.isNullOrBlank(),
                     details = WifiDiagnostics.exceptionDetails(error).put("network", networkDetails()))
-                scheduleReconnect(generation, error.message ?: "WebSocket başlatılamadı.")
+                if (approved) {
+                    scheduleReconnect(generation, error.message ?: "WebSocket başlatılamadı.")
+                } else {
+                    // Henüz onaylı bir eşleşme yok: soket başlatılamadı ve otomatik
+                    // yeniden bağlanma için token yok; kullanıcı tekrar bağlanmalı.
+                    publishState(SamsungWifiState.Failed(
+                        "Samsung TV WebSocket başlatılamadı. Lütfen tekrar bağlanın."
+                    ))
+                }
             }
         }
     }
