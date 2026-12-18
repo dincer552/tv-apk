@@ -18,7 +18,7 @@ Güncelleme: **18 Aralık 2026**
 | 1. Günlük log motoru | **BİTTİ · YEREL TEST** | Tarih bazlı JSONL, dosya bölme, boyut sınırları ve eski SharedPreferences kayıtlarının arka planda taşınması. |
 | 2. 7 günlük saklama/temizleme | **BİTTİ · YEREL TEST** | Tam 7×24 saatlik olay süzme; uygulama açılışında, yazma sırasında ve WorkManager ile günlük temizlik. 7 günlük sınır ve eski kayıt testi mevcut. |
 | 3. Gün seçimi arayüzü | **BİTTİ · YEREL TEST** | AI Merkezi'nde gün, boyut, olay, hata ve uyarı sayıları; tarih seçimi. Android testleri 9/9 geçti ve debug APK üretildi. |
-| 4. Güvenli parçalı VM yüklemesi | **BİTTİ · YEREL TEST** | Cihaz imzalı oturum, 256 KiB parçalar, devam/idempotency, GZIP+JSONL kontrolü, parça/arşiv SHA-256 ve sunucu tarafı redaksiyon. Backend 34/34 test; Android 9/9 ve debug APK başarılı. Kod PR/deploy bekliyor. |
+| 4. Güvenli parçalı VM yüklemesi | **BİTTİ · YEREL TEST** | Cihaz imzalı oturum, 256 KiB parçalar, devam/idempotency, GZIP+JSONL doğrulama, parça/arşiv SHA-256, sunucu redaksiyonu ve 24 saatlik yarım yükleme temizliği. Backend 35/35; Android 9/9 ve debug APK başarılı. Kod PR/deploy bekliyor. |
 | 5. Ticket taslağı ve son gönderim | **BEKLEMEDE** | Log doğrulanmadan worker kuyruğuna geçiş yok; ticket ve ek metadata ilişkisi. |
 | 6. Worker / AI log analizi | **BEKLEMEDE** | Özet, hata zaman çizelgesi ve ilgili olayların kontrollü bağlamla incelenmesi. |
 | 7. Entegrasyon, yük testi ve yayın | **BEKLEMEDE** | 100.000 olay, ağ kesintisi, uygulama kapanması, bozuk GZIP/hash, bellek, E2E ve onaylı release. |
