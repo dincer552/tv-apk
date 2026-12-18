@@ -20,12 +20,12 @@ Güncelleme: **18 Aralık 2026**
 | 3. Gün seçimi arayüzü | **BİTTİ · YEREL TEST** | AI Merkezi'nde gün, boyut, olay, hata ve uyarı sayıları; tarih seçimi. Android testleri 9/9 geçti ve debug APK üretildi. |
 | 4. Güvenli parçalı VM yüklemesi | **BİTTİ · YEREL TEST** | Cihaz imzalı oturum, 256 KiB parçalar, devam/idempotency, GZIP+JSONL doğrulama, parça/arşiv SHA-256, sunucu redaksiyonu, WorkManager ağ koşulu/otomatik retry ve 24 saatlik yarım oturum temizliği. Backend 35/35; Android 9/9 ve debug APK başarılı. Kod PR/deploy bekliyor. |
 | 5. Ticket taslağı ve son gönderim | **BİTTİ · YEREL TEST** | Ayrı SQLite taslakları, doğrulanmış 256 KiB parçalı günlük log referansı, son gönderimde yeniden SHA-256 kontrolü ve ticket/attempt/event/görsel/log metadata bağlantısı tek transaction'da. Backend 40/40 test; Android unit testleri ve debug APK derlemesi başarılı. |
-| 6. Worker / AI log analizi | **BEKLEMEDE** | Özet, hata zaman çizelgesi ve ilgili olayların kontrollü bağlamla incelenmesi. |
+| 6. Worker / AI log analizi | **BİTTİ · YEREL TEST** | Worker ticket arşivinin SHA-256 değerini tekrar doğrular; GZIP JSONL'yi akışla tarar, seviye/olay özeti ve zaman çizelgesi üretir, en fazla 64 ilişkili olayı seçer. Qoder'a ham arşiv değil, redakte edilmiş sınırlı analiz JSON'u verilir. Backend 44/44, Android 9/9 test; debug APK başarılı. |
 | 7. Entegrasyon, yük testi ve yayın | **BEKLEMEDE** | 100.000 olay, ağ kesintisi, uygulama kapanması, bozuk GZIP/hash, bellek, E2E ve onaylı release. |
 
 **Mimari sınır:** Yerel log saklama 7 gündür. VM'ye doğrulanarak yüklenen ticket ekleri yerel temizlikten bağımsızdır; sunucu tarafında ticket saklama politikası geçerlidir. Log seçimi isteğe bağlıdır; seçilmişse doğrulanmadan ticket worker kuyruğa alınmaz.
 
-**Kod/yayın durumu:** Aşamalar 1–5 geliştirme worktree'sinde yerel olarak test edildi. Aşama 5'in Android/backend kaynak değişiklikleri ve 009–010 migration'ları henüz GitHub main'e aktarılmadı; üretim VM'ye de deploy edilmedi. VM yönetici yetkisi/sudo parolası bulunmadığından üretim servislerine dokunulmadı. Debug APK üretimi imzalı production release değildir. Yeni Android istemcisi, API migration'ları production'a uygulandıktan ve telefon üzerinden E2E test geçtikten sonra yayınlanmalıdır. README'deki BİTTİ durumu kod/test tamamlanmasını, production rollout'u değil, belirtir.
+**Kod/yayın durumu:** Aşamalar 1–6 geliştirme worktree'sinde yerel olarak test edildi. Aşama 4–6 kaynak kodu, Worker analiz modülü ve 009–010 migration'ları henüz GitHub main'e aktarılmadı ve üretim VM'ye deploy edilmedi. Yönetici yetkisi/sudo parolası olmadığından üretim servislerine dokunulmadı. Debug APK imzalı production release değildir. ApkRunner cihaz testi bu oturumda hesap dakika limiti nedeniyle çalıştırılamadı; gerçek telefon–VM E2E ve ağır yük testleri aşama 7'de yapılacak. README'deki BİTTİ durumu yerel kod/test tamamlanmasını, production rollout'u değil, belirtir.
 
 ### Aşama 5 — Ticket taslağı ve son gönderim: BİTTİ · YEREL TEST
 
@@ -36,6 +36,16 @@ Güncelleme: **18 Aralık 2026**
 - Yeni API uçları: `GET/POST /v1/tickets/drafts`, `GET /v1/tickets/drafts/{id}`, `POST /v1/tickets/drafts/{id}/submit`, `POST /v1/tickets/drafts/{id}/discard`. Eski doğrudan `POST /v1/tickets` istemcileri için geriye dönük uyumluluk korunur.
 - Yerel doğrulama: backend regresyonu **40/40 geçti**; Android `testDebugUnitTest` ve `assembleDebug` başarılı. Debug APK üretildi; gerçek telefonda/production VM'de E2E henüz yapılmadı.
 - Production API dağıtımı için backup-first `deploy.sh`, migrations `009_ticket_log_uploads.sql` ve `010_ticket_drafts.sql` ile güncellendi. Script henüz üretimde çalıştırılmadı.
+
+### Aşama 6 — Worker / AI log analizi: BİTTİ · YEREL TEST
+
+- Worker, ticket'a bağlı dosyanın korumalı dizinde olduğunu ve SHA-256 değerini yeniden doğrular. Kaynak arşiv hash'i ile VM'nin hassas veri temizliği sonrası oluşturduğu arşiv hash'i ayrı tutulur.
+- GZIP JSONL bellek içine topluca alınmadan satır satır okunur. Sınırlar: 11 MiB sıkıştırılmış, 10 MiB açılmış, satır başına 256 KiB ve 200.000 olay.
+- Analiz; seviye sayıları, en sık olaylar, UTC zaman aralığı ve dakikalık hata/uyarı zaman çizelgesi üretir. Hata, çökme, ANR/OOM, bağlantı, yeniden bağlanma, timeout ve yükleme/parça sinyallerinden en fazla 64 ilgili olay seçilir.
+- Metinler redakte edilir; detay nesnesi açık bir alan izin listesiyle küçültülür. Ham arşiv Qoder'a verilmez. Worker yalnızca görev checkout'undaki, Git'e dahil edilmeyen ve 0600 izinli özet/olay JSON dosyasını Qoder prompt'una bağlar.
+- Arşiv tekrar doğrulanamaz veya analiz edilemezse Qoder başlatılmaz; hata ticket olayına kaydedilir.
+- Yerel test: **44/44 backend testi**, Android **9/9 unit test**, `assembleDebug` başarılı. Debug APK üretildi; telefon/production E2E yapılmadı.
+- `deploy.sh`, yeni log_analyzer.py modülünü yedekleme/rollback ve kurulum akışına dahil edecek şekilde güncellendi. Production deploy yapılmadı.
 
 ## TV Kumanda AI Hata Çözüm Merkezi
 
