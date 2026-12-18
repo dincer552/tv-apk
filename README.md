@@ -9,6 +9,20 @@ Xiaomi/Redmi IR blaster ile Samsung TV için yerel Android kumandası.
 
 Not: Telefonun ConsumerIrManager bileşeni IR vericisidir; TV'den sinyal dinleyemez. Otomatik öğrenme yerine kod/protokol denemesi yapılır.
 
+## Telefon günlük log gönderim planı
+
+Güncelleme: **18 Aralık 2026**
+
+| Aşama | Durum | Kısa açıklama |
+|---|---|---|
+| 1. Yerel günlük arşiv | **BİTTİ** | Gün bazlı JSONL, eski kayıtların arka plan geçişi, 7 gün saklama ve boyut sınırları. |
+| 2. Gün seçimi | **BİTTİ** | AI Merkezi'nde tarih seçimi; dosya boyutu, olay, hata ve uyarı sayıları. Android testleri 9/9 geçti; debug APK üretildi. |
+| 3. Parçalı VM yüklemesi | **SIRADA** | Büyük günlükleri parçalara bölerek güvenli ve tekrar-korumalı gönderme; sunucu alım onayı. |
+| 4. Ticket bağlantısı | **BEKLEMEDE** | Seçilen günlük ile ticket ID ilişkisi; VM onayı sonrası alındı işareti. |
+| 5. Telefon E2E ve yayın | **BEKLEMEDE** | Gerçek cihaz/emülatör, çökme/ANR, yükleme ve onaylı release testleri. |
+
+**Sınır:** Aşama 2 yalnızca günleri listeler ve seçtirir. Seçilen arşivin VM'ye yüklenmesi Aşama 3'te bağlanacaktır.
+
 ## TV Kumanda AI Hata Çözüm Merkezi
 
 Android uygulamasından gönderilen hata notları ve tanılama verileri, mevcut Azure VM görev API'sine iletilir. Qoder kontrollü görev checkout'unda çalışır; ilerleme ve sonuçlar SQLite olaylarına kaydedilir. Değişiklikler GitHub PR/CI sürecinden geçer.
