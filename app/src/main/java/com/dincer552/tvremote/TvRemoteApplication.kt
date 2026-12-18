@@ -3,6 +3,10 @@ package com.dincer552.tvremote
 import android.app.Application
 import android.os.Handler
 import android.os.Looper
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import java.util.concurrent.TimeUnit
 
 /**
  * Keeps the Samsung remote session and Wi-Fi monitor outside Activity lifetime.
@@ -36,6 +40,14 @@ class TvRemoteApplication : Application() {
             mainHandler.post { diagnosticsObserver?.invoke() }
         }
         wifiDiagnostics.startNetworkMonitoring()
+
+        // Retention runs every day, including when the app is not foregrounded.
+        val logCleanup = PeriodicWorkRequestBuilder<DailyLogCleanupWorker>(24, TimeUnit.HOURS).build()
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+            "tv-daily-log-retention",
+            ExistingPeriodicWorkPolicy.KEEP,
+            logCleanup
+        )
 
         wifiClient = SamsungWifiClient(
             diagnostics = wifiDiagnostics,

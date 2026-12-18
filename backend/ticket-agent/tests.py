@@ -1,4 +1,4 @@
-import base64, hashlib, json, sys, tempfile, threading, time, unittest, urllib.error, urllib.request, uuid
+import base64, gzip, hashlib, json, os, sys, tempfile, threading, time, unittest, urllib.error, urllib.request, uuid
 from pathlib import Path
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -8,11 +8,13 @@ import main
 import backup
 import worker
 import ai_gateway
+import log_analyzer
 
 class ApiTests(unittest.TestCase):
  def setUp(self):
   self.temp=tempfile.TemporaryDirectory()
   main.DB=Path(self.temp.name)/"tickets.sqlite3"
+  main.LOG_UPLOAD_ROOT=Path(self.temp.name)/"log-attachments"
   ai_gateway.DB=main.DB
   ai_gateway.CONFIG_PATH=Path(self.temp.name)/"ai-gateway.json"
   main.migrate()
@@ -48,6 +50,120 @@ class ApiTests(unittest.TestCase):
   except urllib.error.HTTPError as e: return e.code,json.loads(e.read())
  def create(self,key="create-key"):
   return self.call("POST","/v1/tickets",{"note":"Wi-Fi reconnect failure","app_version":"1.2.3","device":{"model":"Pixel","pairing_token":"should-not-store"},"log_snapshot":"Authorization: Bearer supersecret\nnormal log"},key)
+ def call_raw(self,method,path,body=b"",headers=None,auth=True):
+  req=urllib.request.Request(self.base+path,data=body if method in ("POST","PUT") else None,method=method)
+  if method in ("POST","PUT"): req.add_header("Content-Length",str(len(body)))
+  for name,value in (headers or {}).items(): req.add_header(name,value)
+  if auth:
+   ts=str(int(time.time())); nonce=str(uuid.uuid4())
+   canonical=f"{method}\n{path}\n{ts}\n{nonce}\n{hashlib.sha256(body).hexdigest()}".encode()
+   sig=self.key.sign(canonical,ec.ECDSA(hashes.SHA256()))
+   req.add_header("X-Device-ID",self.device_id); req.add_header("X-Device-Timestamp",ts)
+   req.add_header("X-Device-Nonce",nonce); req.add_header("X-Device-Signature",base64.urlsafe_b64encode(sig).decode().rstrip("="))
+   req.add_header("Authorization","Bearer "+self.access_token)
+  try:
+   with urllib.request.urlopen(req,timeout=10) as response: return response.status,json.loads(response.read())
+  except urllib.error.HTTPError as error: return error.code,json.loads(error.read())
+ def _large_log_archive(self):
+  rows=[]
+  for index in range(2):
+   payload=base64.b64encode(os.urandom(145*1024)).decode("ascii")
+   item={"timestamp":"2026-12-18T06:00:00Z","level":"ERROR" if index==0 else "INFO","event":"upload_test","message":payload}
+   if index==0: item["authorization"]="Bearer ULTRA_SECRET_SHOULD_NOT_PERSIST"
+   rows.append(json.dumps(item,separators=(",",":"),ensure_ascii=False).encode()+b"\n")
+  raw=b"".join(rows)
+  return raw,gzip.compress(raw,compresslevel=6,mtime=0)
+ def _start_log_upload(self,archive,raw):
+  digest=hashlib.sha256(archive).hexdigest(); chunk_size=main.LOG_UPLOAD_CHUNK
+  count=(len(archive)+chunk_size-1)//chunk_size
+  manifest={"upload_key":digest,"local_date":"2026-12-18","compressed_size":len(archive),"uncompressed_size":len(raw),
+   "chunk_size":chunk_size,"chunk_count":count,"sha256":digest}
+  return self.call("POST","/v1/log-uploads",manifest,"log-start-"+digest),manifest
+ def test_log_archive_chunks_resume_idempotently_and_verify_sha256(self):
+  raw,archive=self._large_log_archive()
+  self.assertGreater(len(archive),main.LOG_UPLOAD_CHUNK)
+  (status,created),manifest=self._start_log_upload(archive,raw)
+  self.assertEqual(status,201); upload_id=created["upload_id"]
+  first=archive[:main.LOG_UPLOAD_CHUNK]; first_hash=hashlib.sha256(first).hexdigest()
+  status,accepted=self.call_raw("POST",f"/v1/log-uploads/{upload_id}/chunks/0",first,
+   {"Content-Type":"application/octet-stream","X-Chunk-SHA256":first_hash})
+  self.assertEqual(status,200); self.assertEqual(accepted["received_chunks"],1)
+  status,duplicate=self.call_raw("POST",f"/v1/log-uploads/{upload_id}/chunks/0",first,
+   {"Content-Type":"application/octet-stream","X-Chunk-SHA256":first_hash})
+  self.assertEqual(status,200); self.assertTrue(duplicate["idempotent_replay"])
+  status,conflict=self.call_raw("POST",f"/v1/log-uploads/{upload_id}/chunks/0",b"x"*len(first),
+   {"Content-Type":"application/octet-stream","X-Chunk-SHA256":hashlib.sha256(b"x"*len(first)).hexdigest()})
+  self.assertEqual(status,409); self.assertEqual(conflict["error"]["code"],"chunk_conflict")
+  status,state=self.call("GET",f"/v1/log-uploads/{upload_id}")
+  self.assertEqual(status,200); self.assertEqual(state["missing_chunks"],[1])
+  resumed_response,_=self._start_log_upload(archive,raw)
+  self.assertEqual(resumed_response[0],200); self.assertEqual(resumed_response[1]["upload_id"],upload_id); self.assertEqual(resumed_response[1]["missing_chunks"],[1])
+  status,missing=self.call("POST",f"/v1/log-uploads/{upload_id}/complete",{})
+  self.assertEqual(status,409); self.assertEqual(missing["error"]["code"],"upload_chunks_missing")
+  second=archive[main.LOG_UPLOAD_CHUNK:]
+  status,_=self.call_raw("POST",f"/v1/log-uploads/{upload_id}/chunks/1",second,
+   {"Content-Type":"application/octet-stream","X-Chunk-SHA256":hashlib.sha256(second).hexdigest()})
+  self.assertEqual(status,200)
+  status,verified=self.call("POST",f"/v1/log-uploads/{upload_id}/complete",{})
+  self.assertEqual(status,200); self.assertTrue(verified["verified"]); self.assertEqual(verified["accepted_events"],2)
+  final_path=main.LOG_UPLOAD_ROOT/"pending"/(upload_id+".jsonl.gz")
+  self.assertTrue(final_path.is_file())
+  cleaned=gzip.decompress(final_path.read_bytes()).decode()
+  self.assertNotIn("ULTRA_SECRET_SHOULD_NOT_PERSIST",cleaned)
+  self.assertIn("<redacted>",cleaned)
+  status,replay=self.call("POST",f"/v1/log-uploads/{upload_id}/complete",{})
+  self.assertEqual(status,200); self.assertTrue(replay["idempotent_replay"])
+ def test_expired_incomplete_log_uploads_and_chunks_are_removed(self):
+  raw,archive=self._large_log_archive()
+  (status,created),manifest=self._start_log_upload(archive,raw)
+  self.assertEqual(status,201); upload_id=created["upload_id"]
+  temp_dir=main.LOG_UPLOAD_ROOT/"tmp"/upload_id
+  self.assertTrue(temp_dir.is_dir())
+  (temp_dir/"partial.tmp").write_bytes(b"partial")
+  c=main.db()
+  c.execute("UPDATE ticket_log_uploads SET expires_at='2000-01-01T00:00:00Z' WHERE upload_id=?",(upload_id,))
+  c.execute("INSERT INTO ticket_log_upload_chunks VALUES(?,?,?,?,?)",(upload_id,0,"0"*64,0,main.now()))
+  c.close()
+  self.assertEqual(main.cleanup_expired_log_uploads(),1)
+  self.assertFalse(temp_dir.exists())
+  c=main.db()
+  self.assertIsNone(c.execute("SELECT upload_id FROM ticket_log_uploads WHERE upload_id=?",(upload_id,)).fetchone())
+  self.assertEqual(c.execute("SELECT count(*) FROM ticket_log_upload_chunks WHERE upload_id=?",(upload_id,)).fetchone()[0],0)
+  c.close()
+
+ def test_log_upload_rejects_corrupt_gzip_even_when_chunk_hash_matches(self):
+  archive=b"not-a-gzip"
+  digest=hashlib.sha256(archive).hexdigest()
+  manifest={"upload_key":digest,"local_date":"2026-12-18","compressed_size":len(archive),
+   "uncompressed_size":4,"chunk_size":main.LOG_UPLOAD_CHUNK,"chunk_count":1,"sha256":digest}
+  status,created=self.call("POST","/v1/log-uploads",manifest,"corrupt-gzip-key")
+  self.assertEqual(status,201); upload_id=created["upload_id"]
+  status,_=self.call_raw("POST",f"/v1/log-uploads/{upload_id}/chunks/0",archive,
+   {"Content-Type":"application/octet-stream","X-Chunk-SHA256":digest})
+  self.assertEqual(status,200)
+  status,error=self.call("POST",f"/v1/log-uploads/{upload_id}/complete",{})
+  self.assertEqual(status,400); self.assertEqual(error["error"]["code"],"invalid_gzip_archive")
+  self.assertFalse((main.LOG_UPLOAD_ROOT/"pending"/(upload_id+".jsonl.gz")).exists())
+
+ def test_log_archive_chunk_hash_and_device_ownership_are_enforced(self):
+  raw,archive=self._large_log_archive()
+  (status,created),manifest=self._start_log_upload(archive,raw)
+  self.assertEqual(status,201); upload_id=created["upload_id"]
+  first=archive[:main.LOG_UPLOAD_CHUNK]
+  status,error=self.call_raw("POST",f"/v1/log-uploads/{upload_id}/chunks/0",first,
+   {"Content-Type":"application/octet-stream","X-Chunk-SHA256":"0"*64})
+  self.assertEqual(status,400); self.assertEqual(error["error"]["code"],"chunk_hash_mismatch")
+  other_key=ec.generate_private_key(ec.SECP256R1())
+  other_pem=other_key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+  other_device=str(uuid.uuid4())
+  login=ai_gateway.authenticate({"password":self.ai_password,"device_id":other_device,"label":"other","public_key_pem":other_pem},"127.0.0.1")
+  old_key=self.key; old_id=self.device_id; old_token=self.access_token
+  self.key=other_key; self.device_id=other_device; self.access_token=login["access_token"]
+  try:
+   status,detail=self.call("GET",f"/v1/log-uploads/{upload_id}")
+   self.assertEqual(status,404); self.assertEqual(detail["error"]["code"],"upload_not_found")
+  finally:
+   self.key=old_key; self.device_id=old_id; self.access_token=old_token
  def test_multipart_ticket_image_is_persisted_and_downloadable(self):
   boundary="ticket-image-test-boundary"
   image=b"\x89PNG\r\n\x1a\nsmall-test-image"
@@ -213,6 +329,8 @@ class ApiTests(unittest.TestCase):
   status,spec=self.call("GET","/openapi.json",auth=False)
   self.assertEqual(status,200); self.assertIn("/v1/tickets/{id}/events",spec["paths"])
   self.assertIn("/v1/ai/auth",spec["paths"])
+  self.assertIn("/v1/tickets/drafts",spec["paths"])
+  self.assertIn("/v1/tickets/drafts/{id}/submit",spec["paths"])
 
  def test_ticket_detail_exposes_only_recorded_workflow_evidence(self):
   status,created=self.create("workflow-read-key")
@@ -241,6 +359,245 @@ class ApiTests(unittest.TestCase):
   self.assertEqual(detail["ticket"]["status"],"failed")
   self.assertEqual([x["status"] for x in detail["workflow"]],["failed","blocked","blocked","blocked"])
   self.assertNotEqual(detail["ticket"]["status"],"resolved")
+
+ def create_verified_log_upload(self, local_date="2026-12-18"):
+  raw=(json.dumps({"timestamp":"2026-12-18T08:00:00Z","level":"WARN","event":"wifi_disconnect","message":"TV connection lost"})+"\n").encode()
+  archive=gzip.compress(raw,compresslevel=6,mtime=0)
+  digest=hashlib.sha256(archive).hexdigest()
+  manifest={"upload_key":digest,"local_date":local_date,"compressed_size":len(archive),
+   "uncompressed_size":len(raw),"chunk_size":main.LOG_UPLOAD_CHUNK,"chunk_count":1,"sha256":digest}
+  status,created=self.call("POST","/v1/log-uploads",manifest,"draft-upload-"+digest)
+  self.assertIn(status,(200,201))
+  upload_id=created["upload_id"]
+  chunk_hash=hashlib.sha256(archive).hexdigest()
+  status,_=self.call_raw("POST",f"/v1/log-uploads/{upload_id}/chunks/0",archive,
+   {"Content-Type":"application/octet-stream","X-Chunk-SHA256":chunk_hash})
+  self.assertEqual(status,200)
+  status,verified=self.call("POST",f"/v1/log-uploads/{upload_id}/complete",{})
+  self.assertEqual(status,200)
+  self.assertTrue(verified["verified"])
+  return upload_id
+
+ def _analysis_archive(self, entries):
+  payload=b"".join(json.dumps(item,separators=(",",":"),ensure_ascii=False).encode("utf-8")+b"\n" for item in entries)
+  archive=gzip.compress(payload,compresslevel=6,mtime=0)
+  path=Path(self.temp.name)/("analysis-"+uuid.uuid4().hex+".jsonl.gz")
+  path.write_bytes(archive)
+  return path,payload,archive,hashlib.sha256(archive).hexdigest()
+
+ def test_log_analyzer_creates_redacted_timeline_and_error_context(self):
+  entries=[
+   {"timestamp":"2026-12-18T08:00:00Z","level":"INFO","event":"wifi_connected","message":"TV bağlantısı kuruldu"},
+   {"timestamp":"2026-12-18T08:01:00Z","level":"ERROR","event":"websocket_failure","message":"Authorization: Bearer TOP_SECRET_DIAG_TOKEN","details":{"httpCode":503,"authorization":"Bearer SECRET","component":"websocket"}},
+   {"timestamp":"2026-12-18T08:01:02Z","level":"INFO","event":"wifi_reconnect_started","message":"Yeniden bağlanma deneniyor"},
+   {"timestamp":"2026-12-18T08:01:08Z","level":"WARN","event":"upload_retry","message":"Parça tekrar denenecek","details":{"chunkIndex":3,"chunkCount":8}},
+   {"timestamp":"2026-12-18T08:04:00Z","level":"DEBUG","event":"button_rendered","message":"Görünüm yenilendi"}
+  ]
+  path,payload,archive,digest=self._analysis_archive(entries)
+  result=log_analyzer.analyze_gzip_jsonl(path,digest,expected_event_count=len(entries))
+  self.assertEqual(result["event_count"],5)
+  self.assertEqual(result["levels"]["ERROR"],1)
+  self.assertEqual(result["levels"]["WARN"],1)
+  self.assertEqual(result["time_range_utc"]["start"],"2026-12-18T08:00:00.000Z")
+  selected=result["selected_events"]
+  names=[item["event"] for item in selected]
+  self.assertIn("websocket_failure",names)
+  self.assertIn("wifi_reconnect_started",names)
+  serialized=json.dumps(result,ensure_ascii=False)
+  self.assertNotIn("TOP_SECRET_DIAG_TOKEN",serialized)
+  self.assertNotIn("SECRET",serialized)
+  self.assertEqual(result["timeline"][0]["errors"],0)
+  self.assertTrue(any(row["errors"]==1 for row in result["timeline"]))
+
+ def test_verified_daily_archive_redacts_contact_and_network_identifiers(self):
+  item={"timestamp":"2026-12-18T08:00:00Z","level":"ERROR","event":"network_failure",
+   "message":"Contact test@example.com phone +90 555 123 45 67 from 192.168.1.15 on AA:BB:CC:DD:EE:FF",
+   "details":{"email":"test@example.com","authorization":"Bearer PRIVATE_TOKEN"}}
+  raw=(json.dumps(item,separators=(",",":"),ensure_ascii=False)+"\n").encode()
+  archive=gzip.compress(raw,compresslevel=6,mtime=0)
+  digest=hashlib.sha256(archive).hexdigest()
+  manifest={"upload_key":digest,"local_date":"2026-12-18","compressed_size":len(archive),
+   "uncompressed_size":len(raw),"chunk_size":main.LOG_UPLOAD_CHUNK,"chunk_count":1,"sha256":digest}
+  status,created=self.call("POST","/v1/log-uploads",manifest,"redaction-upload")
+  self.assertEqual(status,201)
+  upload_id=created["upload_id"]
+  status,_=self.call_raw("POST",f"/v1/log-uploads/{upload_id}/chunks/0",archive,{
+   "Content-Type":"application/octet-stream","X-Chunk-SHA256":digest})
+  self.assertEqual(status,200)
+  status,verified=self.call("POST",f"/v1/log-uploads/{upload_id}/complete",{})
+  self.assertEqual(status,200); self.assertTrue(verified["verified"])
+  c=main.db()
+  stored=c.execute("SELECT stored_path FROM ticket_log_uploads WHERE upload_id=?",(upload_id,)).fetchone()["stored_path"]
+  c.close()
+  with gzip.open(stored,"rt",encoding="utf-8") as source:
+   clean=source.read()
+  for value in ("test@example.com","+90 555 123 45 67","192.168.1.15","AA:BB:CC:DD:EE:FF","PRIVATE_TOKEN"):
+   self.assertNotIn(value,clean)
+  for marker_value in ("<redacted-email>","<redacted-phone>","<redacted-ip>","<redacted-mac>","<redacted>"):
+   self.assertIn(marker_value,clean)
+  decoded=json.loads(clean)
+  self.assertEqual(decoded["details"]["email"],"<redacted>")
+  self.assertEqual(decoded["details"]["authorization"],"<redacted>")
+
+ def test_log_analyzer_rejects_wrong_archive_hash_and_corrupt_gzip(self):
+  path,_,archive,digest=self._analysis_archive([
+   {"timestamp":"2026-12-18T08:00:00Z","level":"ERROR","event":"test","message":"failure"}
+  ])
+  with self.assertRaises(log_analyzer.LogAnalysisError):
+   log_analyzer.analyze_gzip_jsonl(path,"0"*64)
+  corrupt=Path(self.temp.name)/"corrupt.jsonl.gz"
+  corrupt.write_bytes(b"not-gzip")
+  with self.assertRaises(log_analyzer.LogAnalysisError):
+   log_analyzer.analyze_gzip_jsonl(corrupt,hashlib.sha256(b"not-gzip").hexdigest())
+
+ def test_log_analyzer_enforces_expanded_line_event_and_expected_count_limits(self):
+  long_line={"timestamp":"2026-12-18T08:00:00Z","level":"ERROR","event":"large","message":"x"*(256*1024)}
+  path,_,archive,digest=self._analysis_archive([long_line])
+  with self.assertRaises(log_analyzer.LogAnalysisError):
+   log_analyzer.analyze_gzip_jsonl(path,digest)
+  small,_,_,small_digest=self._analysis_archive([
+   {"timestamp":"2026-12-18T08:00:00Z","level":"INFO","event":"one","message":"ok"}
+  ])
+  with self.assertRaises(log_analyzer.LogAnalysisError):
+   log_analyzer.analyze_gzip_jsonl(small,small_digest,expected_event_count=2)
+
+ def test_worker_materializes_only_bounded_analysis_for_verified_ticket_log(self):
+  upload_id=self.create_verified_log_upload()
+  status,draft=self.call("POST","/v1/tickets/drafts",{
+   "note":"Check wifi issue","app_version":"1.2.3","log_upload_id":upload_id
+  },"worker-analysis-draft")
+  self.assertEqual(status,201)
+  draft_id=draft["draft"]["draft_id"]
+  status,submitted=self.call("POST",f"/v1/tickets/drafts/{draft_id}/submit",{},"worker-analysis-submit")
+  self.assertEqual(status,201)
+  ticket_id=submitted["ticket"]["ticket_id"]
+  attempt_id=submitted["attempt_id"]
+  workspace=Path(self.temp.name)/"qoder-workspace"
+  workspace.mkdir()
+  result=worker.materialize_ticket_log_analysis(workspace,ticket_id,attempt_id)
+  self.assertEqual(len(result),1)
+  analysis_path=workspace/result[0]["path"]
+  self.assertTrue(analysis_path.is_file())
+  self.assertFalse((workspace/".ticket-attachments"/"original.jsonl.gz").exists())
+  data=json.loads(analysis_path.read_text(encoding="utf-8"))
+  self.assertEqual(data["event_count"],1)
+  self.assertLessEqual(len(data["selected_events"]),64)
+  c=main.db()
+  event_types=[row[0] for row in c.execute(
+   "SELECT type FROM ticket_events WHERE ticket_id=? ORDER BY rowid",(ticket_id,))]
+  c.close()
+  self.assertIn("ticket_log_analysis_started",event_types)
+  self.assertIn("ticket_log_analysis_completed",event_types)
+  self.assertEqual(result[0]["upload_id"],upload_id)
+
+ def test_draft_is_not_queued_until_submit_and_attaches_verified_log(self):
+  upload_id=self.create_verified_log_upload()
+  status,created=self.call("POST","/v1/tickets/drafts",{
+   "note":"TV Wi-Fi disconnects","app_version":"1.2.3","log_upload_id":upload_id
+  },"stage5-draft-create")
+  self.assertEqual(status,201)
+  draft_id=created["draft"]["draft_id"]
+  self.assertTrue(created["draft"]["log_verified"])
+  self.assertEqual(created["draft"]["log_upload_id"],upload_id)
+  status,active=self.call("GET","/v1/tickets?status=active")
+  self.assertEqual(status,200); self.assertEqual(active["total"],0)
+  status,drafts=self.call("GET","/v1/tickets/drafts")
+  self.assertEqual(status,200); self.assertEqual(drafts["total"],1)
+  status,submitted=self.call("POST",f"/v1/tickets/drafts/{draft_id}/submit",{},"stage5-submit")
+  self.assertEqual(status,201)
+  ticket_id=submitted["ticket"]["ticket_id"]
+  self.assertEqual(submitted["ticket"]["status"],"queued")
+  self.assertTrue(submitted["log_attachment"]["verified"])
+  status,detail=self.call("GET",f"/v1/tickets/{ticket_id}")
+  self.assertEqual(status,200)
+  diagnostic=[a for a in detail["artifacts"] if a["metadata"].get("artifact_type")=="diagnostic_log"]
+  self.assertEqual(len(diagnostic),1)
+  self.assertEqual(diagnostic[0]["metadata"]["upload_id"],upload_id)
+  c=main.db()
+  attachment=c.execute("SELECT * FROM ticket_log_attachments WHERE ticket_id=?",(ticket_id,)).fetchone()
+  c.close()
+  self.assertIsNotNone(attachment)
+  status,replay=self.call("POST",f"/v1/tickets/drafts/{draft_id}/submit",{},"stage5-submit-replay")
+  self.assertEqual(status,200); self.assertTrue(replay["idempotent_replay"])
+  self.assertEqual(replay["ticket"]["ticket_id"],ticket_id)
+  status,active=self.call("GET","/v1/tickets?status=active")
+  self.assertEqual(active["total"],1)
+
+ def test_draft_image_is_saved_and_transferred_only_on_submit(self):
+  boundary="ticket-draft-image-boundary"
+  image=b"\x89PNG\r\n\x1a\nsmall-draft-image"
+  parts=[
+   f"--{boundary}\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nDraft with image".encode(),
+   f"--{boundary}\r\nContent-Disposition: form-data; name=\"app_version\"\r\n\r\n1.2.3".encode(),
+   f"--{boundary}\r\nContent-Disposition: form-data; name=\"device\"\r\n\r\n{{}}".encode(),
+   f"--{boundary}\r\nContent-Disposition: form-data; name=\"image[]\"; filename=\"screen.png\"\r\nContent-Type: image/png\r\n\r\n".encode()+image,
+   f"--{boundary}--\r\n".encode()
+  ]
+  body=b"\r\n".join(parts)
+  status,created=self.call_raw("POST","/v1/tickets/drafts",body,
+   {"Content-Type":"multipart/form-data; boundary="+boundary,"Idempotency-Key":"stage5-image-draft"})
+  self.assertEqual(status,201)
+  draft_id=created["draft"]["draft_id"]
+  c=main.db()
+  draft_image=c.execute("SELECT data,filename,content_type FROM ticket_draft_images WHERE draft_id=?",(draft_id,)).fetchone()
+  c.close()
+  self.assertIsNotNone(draft_image)
+  self.assertEqual(bytes(draft_image["data"]),image)
+  self.assertEqual(draft_image["filename"],"screen.png")
+  status,submitted=self.call("POST",f"/v1/tickets/drafts/{draft_id}/submit",{},"stage5-image-submit")
+  self.assertEqual(status,201)
+  ticket_id=submitted["ticket"]["ticket_id"]
+  c=main.db()
+  ticket_image=c.execute("SELECT data,filename,content_type FROM ticket_images WHERE ticket_id=?",(ticket_id,)).fetchone()
+  draft_image_count=c.execute("SELECT count(*) FROM ticket_draft_images WHERE draft_id=?",(draft_id,)).fetchone()[0]
+  c.close()
+  self.assertIsNotNone(ticket_image)
+  self.assertEqual(bytes(ticket_image["data"]),image)
+  self.assertEqual(draft_image_count,0)
+
+ def test_unverified_log_cannot_be_added_to_draft(self):
+  raw,archive=self._large_log_archive()
+  (status,created),manifest=self._start_log_upload(archive,raw)
+  self.assertIn(status,(200,201))
+  status,error=self.call("POST","/v1/tickets/drafts",{
+   "note":"Unverified log","app_version":"1.2.3","log_upload_id":created["upload_id"]
+  },"stage5-unverified")
+  self.assertEqual(status,409)
+  self.assertEqual(error["error"]["code"],"log_upload_not_verified")
+  status,drafts=self.call("GET","/v1/tickets/drafts")
+  self.assertEqual(drafts["total"],0)
+
+ def test_log_attachment_is_rehashed_before_submit(self):
+  upload_id=self.create_verified_log_upload()
+  status,created=self.call("POST","/v1/tickets/drafts",{
+   "note":"Integrity must hold","app_version":"1.2.3","log_upload_id":upload_id
+  },"stage5-integrity-create")
+  self.assertEqual(status,201)
+  draft_id=created["draft"]["draft_id"]
+  c=main.db()
+  stored_path=c.execute("SELECT stored_path FROM ticket_log_uploads WHERE upload_id=?",(upload_id,)).fetchone()["stored_path"]
+  c.close()
+  with open(stored_path,"ab") as target: target.write(b"tamper")
+  status,error=self.call("POST",f"/v1/tickets/drafts/{draft_id}/submit",{},"stage5-integrity-submit")
+  self.assertEqual(status,409)
+  self.assertEqual(error["error"]["code"],"log_upload_integrity_failed")
+  status,active=self.call("GET","/v1/tickets?status=active")
+  self.assertEqual(active["total"],0)
+
+ def test_draft_without_log_can_submit_and_discard_is_terminal(self):
+  status,created=self.call("POST","/v1/tickets/drafts",{
+   "note":"No log required","app_version":"1.2.3"
+  },"stage5-no-log")
+  self.assertEqual(status,201)
+  draft_id=created["draft"]["draft_id"]
+  self.assertFalse(created["draft"]["log_verified"])
+  status,discarded=self.call("POST",f"/v1/tickets/drafts/{draft_id}/discard",{})
+  self.assertEqual(status,200); self.assertEqual(discarded["status"],"discarded")
+  status,error=self.call("POST",f"/v1/tickets/drafts/{draft_id}/submit",{},"stage5-discarded")
+  self.assertEqual(status,409); self.assertEqual(error["error"]["code"],"draft_not_submittable")
+  status,active=self.call("GET","/v1/tickets?status=active")
+  self.assertEqual(active["total"],0)
+
 
 class WorkerStreamTests(unittest.TestCase):
  def setUp(self):
@@ -453,5 +810,6 @@ class ReleaseMonitorTests(unittest.TestCase):
   self.assertEqual(artifact["apk_sha256"],"a"*64)
   self.assertIn("tv-remote.apk",artifact["url"])
   self.assertEqual(event,1)
+
 
 if __name__=="__main__": unittest.main(verbosity=2)

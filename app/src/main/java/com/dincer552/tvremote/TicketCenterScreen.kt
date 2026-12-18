@@ -36,6 +36,7 @@ import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -204,6 +205,9 @@ fun TicketCenterScreen(
     var connectionError by remember { mutableStateOf<String?>(null) }
     var activePage by remember { mutableStateOf<TicketPage?>(null) }
     var historyPage by remember { mutableStateOf<TicketPage?>(null) }
+    var savedDrafts by remember { mutableStateOf<List<TicketDraft>>(emptyList()) }
+    var draftsLoading by remember { mutableStateOf(false) }
+    var processingDraftId by remember { mutableStateOf<String?>(null) }
     var ticketListCategory by remember { mutableStateOf<TicketListCategory?>(null) }
     var loadingLists by remember { mutableStateOf(false) }
     var listError by remember { mutableStateOf<String?>(null) }
@@ -216,7 +220,15 @@ fun TicketCenterScreen(
     var cancellingTicketId by remember { mutableStateOf<String?>(null) }
 
     var description by remember { mutableStateOf("") }
-    var includeLogs by remember { mutableStateOf(true) }
+    var dailyLogDays by remember { mutableStateOf<List<DailyLogDay>>(emptyList()) }
+    var dailyLogDaysLoading by remember { mutableStateOf(false) }
+    var dailyLogDaysError by remember { mutableStateOf<String?>(null) }
+    var dailyLogPickerExpanded by remember { mutableStateOf(false) }
+    var selectedLogDate by remember { mutableStateOf<String?>(null) }
+    var dailyLogUploadState by remember { mutableStateOf("idle") }
+    var dailyLogUploadMessage by remember { mutableStateOf<String?>(null) }
+    var dailyLogUploadProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var verifiedLogUpload by remember { mutableStateOf<VerifiedLogUpload?>(null) }
     var selectedImages by remember { mutableStateOf<List<Uri>>(emptyList()) }
     val ticketImagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(maxItems = 4)
@@ -345,10 +357,6 @@ fun TicketCenterScreen(
             activePage = cached.first
             historyPage = cached.second
         }
-    }
-
-    LaunchedEffect(screen) {
-        if (screen == TcScreen.LIST) refreshLists()
     }
 
     @Composable
@@ -547,6 +555,214 @@ fun TicketCenterScreen(
         }
     }
 
+    fun refreshDrafts() {
+        draftsLoading = true
+        client.drafts(object : TicketApiClient.Callback<List<TicketDraft>> {
+            override fun onSuccess(data: List<TicketDraft>) {
+                savedDrafts = data
+                draftsLoading = false
+            }
+            override fun onFailure(error: TicketApiException) {
+                draftsLoading = false
+                if (error.httpCode == 401 || error.httpCode == 403) {
+                    screen = TcScreen.ENROLLMENT
+                    connectionError = error.message
+                } else actionError = error.message
+            }
+        })
+    }
+
+    fun refreshDailyLogDays() {
+        if (dailyLogDaysLoading) return
+        dailyLogDaysLoading = true
+        dailyLogDaysError = null
+        ticketScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    diagnostics.flushDailyLogs(15_000)
+                    diagnostics.availableLogDays()
+                }
+            }
+            result.fold(
+                onSuccess = { days ->
+                    dailyLogDays = days
+                    if (selectedLogDate != null && days.none { it.date == selectedLogDate }) {
+                        selectedLogDate = null
+                        verifiedLogUpload = null
+                    }
+                    dailyLogDaysLoading = false
+                },
+                onFailure = { error ->
+                    dailyLogDaysLoading = false
+                    dailyLogDaysError = error.message ?: "Günlük log arşivi okunamadı."
+                }
+            )
+        }
+    }
+
+    fun formatLogBytes(bytes: Long): String = when {
+        bytes >= 1024L * 1024L -> String.format(java.util.Locale.ROOT, "%.2f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(java.util.Locale.ROOT, "%.1f KB", bytes / 1024.0)
+        else -> "$bytes B"
+    }
+
+    LaunchedEffect(screen) {
+        if (screen == TcScreen.LIST) {
+            refreshLists()
+            refreshDailyLogDays()
+            refreshDrafts()
+        }
+    }
+
+    fun applyVerifiedLogOutput(date: String, output: androidx.work.Data): Boolean {
+        if (!output.getBoolean("verified", false)) return false
+        val digest = output.getString("sha256").orEmpty()
+        val uploadId = output.getString("upload_id").orEmpty()
+        if (uploadId.isBlank() || digest.length != 64) return false
+        val count = output.getLong("accepted_events", 0)
+        val size = output.getLong("compressed_bytes", 0)
+        dailyLogUploadState = "verified"
+        verifiedLogUpload = VerifiedLogUpload(
+            uploadId = uploadId,
+            localDate = date,
+            compressedBytes = size,
+            uncompressedBytes = output.getLong("uncompressed_bytes", 0),
+            acceptedEvents = count,
+            sha256 = digest
+        )
+        dailyLogUploadMessage = "VM doğruladı · $count olay · ${formatLogBytes(size)} · SHA-256 ${digest.take(12)}…"
+        dailyLogUploadProgress = null
+        return true
+    }
+
+    fun startDailyLogUpload(date: String) {
+        if (dailyLogUploadState == "uploading") return
+        dailyLogUploadState = "uploading"
+        dailyLogUploadMessage = "Günlük arşiv hazırlanıyor…"
+        dailyLogUploadProgress = 0 to 1
+        ticketScope.launch {
+            val workManager = androidx.work.WorkManager.getInstance(context)
+            val uniqueName = "daily-log-upload-$date"
+            val existingResult = withContext(Dispatchers.IO) {
+                runCatching { workManager.getWorkInfosForUniqueWork(uniqueName).get() }
+            }
+            if (existingResult.isFailure) {
+                dailyLogUploadState = "failed"
+                dailyLogUploadMessage = "Arka plan yükleme durumu okunamadı."
+                dailyLogUploadProgress = null
+                return@launch
+            }
+            val workInfos = existingResult.getOrThrow()
+            val active = workInfos.firstOrNull { info ->
+                info.state in setOf(
+                    androidx.work.WorkInfo.State.ENQUEUED,
+                    androidx.work.WorkInfo.State.RUNNING,
+                    androidx.work.WorkInfo.State.BLOCKED
+                )
+            }
+            val workId = if (active != null) {
+                active.id
+            } else {
+                val request = androidx.work.OneTimeWorkRequestBuilder<DailyLogUploadWorker>()
+                    .setInputData(
+                        androidx.work.Data.Builder()
+                            .putString(DailyLogUploadWorker.KEY_DATE, date)
+                            .build()
+                    )
+                    .setConstraints(
+                        androidx.work.Constraints.Builder()
+                            .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                            .build()
+                    )
+                    .setBackoffCriteria(
+                        androidx.work.BackoffPolicy.EXPONENTIAL,
+                        30,
+                        java.util.concurrent.TimeUnit.SECONDS
+                    )
+                    .build()
+                val enqueue = withContext(Dispatchers.IO) {
+                    runCatching {
+                        workManager.enqueueUniqueWork(
+                            uniqueName,
+                            androidx.work.ExistingWorkPolicy.REPLACE,
+                            request
+                        ).result.get()
+                    }
+                }
+                if (enqueue.isFailure) {
+                    dailyLogUploadState = "failed"
+                    dailyLogUploadMessage = "Günlük log yüklemesi sıraya alınamadı."
+                    dailyLogUploadProgress = null
+                    return@launch
+                }
+                request.id
+            }
+
+            while (true) {
+                val info = withContext(Dispatchers.IO) {
+                    runCatching { workManager.getWorkInfoById(workId).get() }.getOrNull()
+                }
+                if (info == null) {
+                    dailyLogUploadState = "failed"
+                    dailyLogUploadMessage = "Arka plan yükleme durumu okunamadı."
+                    dailyLogUploadProgress = null
+                    break
+                }
+                val sent = info.progress.getInt("sent_chunks", 0)
+                val total = info.progress.getInt("total_chunks", 0)
+                if (total > 0) dailyLogUploadProgress = sent to total
+                when (info.state) {
+                    androidx.work.WorkInfo.State.SUCCEEDED -> {
+                        if (applyVerifiedLogOutput(date, info.outputData)) {
+                            diagnostics.record(
+                                "daily_log_archive_verified", "INFO",
+                                "Seçilen günlük log arşivi VM tarafından doğrulandı.",
+                                details = JSONObject().put("uploadId", info.outputData.getString("upload_id"))
+                                    .put("localDate", date)
+                                    .put("acceptedEvents", info.outputData.getLong("accepted_events", 0))
+                                    .put("compressedBytes", info.outputData.getLong("compressed_bytes", 0))
+                                    .put("sha256", info.outputData.getString("sha256"))
+                            )
+                        } else {
+                            dailyLogUploadState = "failed"
+                            dailyLogUploadMessage = "VM doğrulama sonucu eksik."
+                            dailyLogUploadProgress = null
+                        }
+                        break
+                    }
+                    androidx.work.WorkInfo.State.FAILED -> {
+                        dailyLogUploadState = "failed"
+                        dailyLogUploadMessage = info.outputData.getString("error")
+                            ?: "VM günlük arşiv yüklemesini kabul etmedi."
+                        dailyLogUploadProgress = null
+                        diagnostics.record(
+                            "daily_log_archive_upload_failed", "ERROR",
+                            "Günlük log arşivinin parçalı yüklemesi başarısız oldu.",
+                            details = JSONObject().put("localDate", date)
+                        )
+                        break
+                    }
+                    androidx.work.WorkInfo.State.CANCELLED -> {
+                        dailyLogUploadState = "failed"
+                        dailyLogUploadMessage = "Günlük arşiv yüklemesi iptal edildi."
+                        dailyLogUploadProgress = null
+                        break
+                    }
+                    androidx.work.WorkInfo.State.ENQUEUED,
+                    androidx.work.WorkInfo.State.BLOCKED -> {
+                        dailyLogUploadState = "uploading"
+                        dailyLogUploadMessage = "Ağ bekleniyor / başarısız parçalar yeniden denenecek…"
+                    }
+                    androidx.work.WorkInfo.State.RUNNING -> {
+                        dailyLogUploadState = "uploading"
+                        dailyLogUploadMessage = if (total > 0) "Parça $sent/$total gönderiliyor…" else "Günlük arşiv hazırlanıyor…"
+                    }
+                }
+                delay(750)
+            }
+        }
+    }
+
     @Composable
     fun NewTicketCard() {
         Surface(
@@ -610,16 +826,208 @@ fun TicketCenterScreen(
                         ) { Text("KALDIR", fontSize = 10.sp, color = TcError) }
                     }
                 }
-                Row(modifier = Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = includeLogs,
-                        onCheckedChange = { includeLogs = it },
-                        colors = CheckboxDefaults.colors(checkedColor = TcAccent, uncheckedColor = TcMuted)
+                Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                    Text("Tanılama logları", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = TcInk)
+                    Text(
+                        "Uygulama ve bağlantı kayıtları ticket'a ayrıca eklenir.",
+                        fontSize = 11.sp,
+                        color = TcMuted,
+                        modifier = Modifier.padding(top = 3.dp, bottom = 8.dp)
                     )
-                    Text("Wi-Fi tanılama loglarını ekle", fontSize = 13.sp, color = TcInk,
-                        modifier = Modifier.padding(start = 6.dp))
-                    Spacer(Modifier.weight(1f))
-                    Text("ⓘ", color = TcMuted, fontSize = 17.sp)
+                    Surface(
+                        color = TcPanel,
+                        shape = RoundedCornerShape(13.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, TcStroke),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(11.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("▤", fontSize = 22.sp, color = TcMuted)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("Uygulama logları", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
+                                    Text(
+                                        "JSONL · GZIP · Otomatik hassas veri temizliği",
+                                        fontSize = 10.sp,
+                                        color = TcMuted
+                                    )
+                                }
+                                val logReady = dailyLogDays.isNotEmpty()
+                                Surface(
+                                    color = if (logReady) TcGreen.copy(alpha = .12f) else TcSurfaceAlt,
+                                    shape = RoundedCornerShape(20.dp)
+                                ) {
+                                    Text(
+                                        when {
+                                            dailyLogDaysLoading -> "Kontrol ediliyor"
+                                            dailyLogDaysError != null -> "Hata"
+                                            logReady -> "Hazır · ${dailyLogDays.size} gün"
+                                            else -> "Hazır değil"
+                                        },
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (logReady) TcGreen else TcMuted,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { dailyLogPickerExpanded = !dailyLogPickerExpanded },
+                                enabled = dailyLogDays.isNotEmpty() && !dailyLogDaysLoading &&
+                                    !creatingTicket && dailyLogUploadState != "uploading",
+                                shape = RoundedCornerShape(24.dp),
+                                modifier = Modifier.fillMaxWidth().height(40.dp).padding(top = 3.dp)
+                            ) {
+                                Text(
+                                    if (dailyLogPickerExpanded) "Gün seçimini kapat" else "Logları Ekle",
+                                    fontSize = 11.sp
+                                )
+                            }
+                            if (dailyLogDaysLoading && dailyLogDays.isEmpty()) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 7.dp))
+                            }
+                            if (dailyLogDaysError != null) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(dailyLogDaysError!!, fontSize = 10.sp, color = TcError, modifier = Modifier.weight(1f))
+                                    TextButton(onClick = { refreshDailyLogDays() }) {
+                                        Text("YENİLE", fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                            if (dailyLogDays.isEmpty() && !dailyLogDaysLoading && dailyLogDaysError == null) {
+                                Text(
+                                    "Henüz günlük kayıt bulunamadı. Loglar oluştuğunda buradan gün seçebilirsin.",
+                                    fontSize = 10.sp,
+                                    color = TcMuted,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
+                            if (dailyLogPickerExpanded) {
+                                dailyLogDays.forEach { day ->
+                                    val chosen = day.date == selectedLogDate
+                                    Surface(
+                                        color = if (chosen) TcAccent.copy(alpha = .08f) else TcSurfaceAlt.copy(alpha = .45f),
+                                        shape = RoundedCornerShape(9.dp),
+                                        border = androidx.compose.foundation.BorderStroke(
+                                            1.dp, if (chosen) TcAccent else TcStroke
+                                        ),
+                                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                            .clickable(enabled = !creatingTicket && dailyLogUploadState != "uploading") {
+                                                selectedLogDate = if (chosen) null else day.date
+                                                dailyLogUploadState = "idle"
+                                                dailyLogUploadMessage = null
+                                                dailyLogUploadProgress = null
+                                                verifiedLogUpload = null
+                                            }
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 9.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            RadioButton(
+                                                selected = chosen,
+                                                onClick = {
+                                                    selectedLogDate = if (chosen) null else day.date
+                                                    dailyLogUploadState = "idle"
+                                                    dailyLogUploadMessage = null
+                                                    dailyLogUploadProgress = null
+                                                    verifiedLogUpload = null
+                                                },
+                                                enabled = !creatingTicket && dailyLogUploadState != "uploading",
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Column(Modifier.weight(1f)) {
+                                                Text(day.date, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
+                                                Text(
+                                                    "${day.events} olay · ${day.errors} hata · ${day.warnings} uyarı",
+                                                    fontSize = 10.sp,
+                                                    color = TcMuted
+                                                )
+                                            }
+                                            Text(formatLogBytes(day.bytes), fontSize = 10.sp, color = TcMuted)
+                                        }
+                                    }
+                                }
+                            }
+                            if (selectedLogDate != null) {
+                                val date = selectedLogDate!!
+                                val selectedDay = dailyLogDays.firstOrNull { it.date == date }
+                                Row(
+                                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Seçili gün: $date", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = TcInk)
+                                        Text(
+                                            selectedDay?.let { "${formatLogBytes(it.bytes)} · ${it.events} olay" }
+                                                ?: "Yerel arşiv yeniden kontrol edilecek",
+                                            fontSize = 10.sp,
+                                            color = TcMuted
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = { startDailyLogUpload(date) },
+                                        enabled = !creatingTicket && dailyLogUploadState != "uploading" &&
+                                            dailyLogUploadState != "verified",
+                                        shape = RoundedCornerShape(22.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp)
+                                    ) {
+                                        if (dailyLogUploadState == "uploading") {
+                                            CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp)
+                                            Spacer(Modifier.width(5.dp))
+                                        }
+                                        Text(
+                                            when (dailyLogUploadState) {
+                                                "verified" -> "VM'de doğrulandı"
+                                                "failed" -> "Yeniden dene"
+                                                "uploading" -> "Yükleniyor"
+                                                else -> "VM'ye yükle"
+                                            },
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
+                                val progress = dailyLogUploadProgress
+                                if (progress != null && dailyLogUploadState == "uploading") {
+                                    Text("Parça ${progress.first}/${progress.second}", fontSize = 10.sp, color = TcMuted)
+                                    LinearProgressIndicator(
+                                        progress = if (progress.second > 0) progress.first.toFloat() / progress.second else 0f,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                if (dailyLogUploadMessage != null) {
+                                    Text(
+                                        dailyLogUploadMessage!!,
+                                        fontSize = 10.sp,
+                                        color = when (dailyLogUploadState) {
+                                            "verified" -> TcGreen
+                                            "failed" -> TcError
+                                            else -> TcMuted
+                                        },
+                                        modifier = Modifier.padding(top = 5.dp)
+                                    )
+                                }
+                                if (dailyLogUploadState == "verified") {
+                                    Text(
+                                        "Bu log taslağa eklenecek. Taslak son gönderilene kadar Qoder başlamaz.",
+                                        fontSize = 10.sp,
+                                        color = TcGreen,
+                                        modifier = Modifier.padding(top = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        "Log eklemek isteğe bağlıdır. Seçilen gün, VM doğrulaması tamamlanmadan taslağa eklenmez.",
+                        fontSize = 10.sp,
+                        color = TcMuted,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
                 Button(
                     onClick = {
@@ -629,44 +1037,45 @@ fun TicketCenterScreen(
                         actionError = null
                         ticketSubmitMessage = null
                         diagnostics.record(
-                            "ticket_create_tapped", "INFO", "Kullanıcı LOG + NOTU GÖNDER düğmesine bastı.",
-                            details = JSONObject().put("noteChars", note.length).put("includeLogs", includeLogs)
+                            "ticket_create_tapped", "INFO", "Kullanıcı ticket gönder düğmesine bastı; loglar ayrı yüklenir.",
+                            details = JSONObject().put("noteChars", note.length).put("includeLogs", false)
                         )
                         ticketScope.launch {
-                            val prepareError = mutableListOf<Throwable>()
-                            val snapshot: String? = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    if (includeLogs) diagnostics.exportJson(tvHost, savedTokenPresent, savedTokenRejected) else null
-                                }.onFailure { prepareError.add(it) }.getOrNull()
+
+                            val selectedUpload = verifiedLogUpload?.takeIf {
+                                selectedLogDate == null || it.localDate == selectedLogDate
                             }
-                            if (includeLogs && snapshot == null) {
+                            if (selectedLogDate != null && selectedUpload == null) {
                                 creatingTicket = false
-                                actionError = "Tanılama kaydı hazırlanamadı: " +
-                                    (prepareError.firstOrNull()?.message ?: prepareError.firstOrNull()?.javaClass?.simpleName ?: "bilinmeyen hata")
-                                diagnostics.record("ticket_snapshot_failed", "ERROR", "Tiket için tanılama kaydı hazırlanamadı.",
-                                    details = WifiDiagnostics.exceptionDetails(prepareError.firstOrNull() ?: IllegalStateException("tanılama kaydı hazırlanamadı")))
+                                actionError = "Önce seçili günün logunu VM'ye yükleyip doğrulayın."
                                 return@launch
                             }
-                            diagnostics.record("ticket_snapshot_ready", "INFO", "Tiket tanılama kaydı hazırlandı.",
-                                details = JSONObject().put("included", snapshot != null)
-                                    .put("snapshotBytes", snapshot?.toByteArray(Charsets.UTF_8)?.size ?: 0))
-                            val callback = object : TicketApiClient.Callback<String> {
-                                override fun onSuccess(data: String) {
+                            val callback = object : TicketApiClient.Callback<TicketDraft> {
+                                override fun onSuccess(data: TicketDraft) {
                                     creatingTicket = false
                                     uploadProgress = null
                                     description = ""
                                     selectedImages = emptyList()
-                                    ticketSubmitMessage = "Ticket oluşturuldu ve VM kuyruğuna alındı."
-                                    diagnostics.record("ticket_create_accepted", "INFO", "Sunucu ticket kaydını kabul etti ve kuyruğa aldı.",
-                                        details = JSONObject().put("ticketId", data))
-                                    refreshLists()
+                                    selectedLogDate = null
+                                    verifiedLogUpload = null
+                                    dailyLogUploadState = "idle"
+                                    dailyLogUploadMessage = null
+                                    ticketSubmitMessage = "Taslak kaydedildi. Qoder henüz başlatılmadı."
+                                    diagnostics.record("ticket_draft_saved", "INFO",
+                                        "Ticket taslağı VM'de kaydedildi; worker kuyruğuna eklenmedi.",
+                                        details = JSONObject().put("draftId", data.draft_id)
+                                            .put("logUploadId", data.log_upload_id ?: JSONObject.NULL)
+                                            .put("logVerified", data.log_verified)
+                                            .put("imageCount", data.image_count))
+                                    refreshDrafts()
                                 }
                                 override fun onFailure(error: TicketApiException) {
                                     creatingTicket = false
                                     uploadProgress = null
                                     actionError = error.message
                                     ticketSubmitMessage = null
-                                    diagnostics.record("ticket_create_failed", "ERROR", "Ticket oluşturma işlemi başarısız oldu.",
+                                    diagnostics.record("ticket_draft_save_failed", "ERROR",
+                                        "Ticket taslağı kaydedilemedi.",
                                         details = JSONObject().put("httpCode", error.httpCode ?: JSONObject.NULL)
                                             .put("errorType", error.javaClass.simpleName)
                                             .put("errorMessage", error.message.take(180)))
@@ -676,7 +1085,7 @@ fun TicketCenterScreen(
                                 uploadProgress = if (total > 0) written.toFloat() / total else null
                             }
                             if (selectedImages.isEmpty()) {
-                                client.createTicket(note, snapshot, callback, onProgress = onProgress)
+                                client.createDraft(note, selectedUpload?.uploadId, callback, onProgress = onProgress)
                             } else {
                                 val imageUris = selectedImages.toList()
                                 val attachments: List<TicketApiClient.TicketAttachment> = try {
@@ -698,11 +1107,13 @@ fun TicketCenterScreen(
                                     details = JSONObject().put("imageCount", attachments.size)
                                         .put("totalImageBytes", attachments.sumOf { it.bytes.size })
                                 )
-                                client.createTicketWithImages(note, snapshot, attachments, callback, onProgress = onProgress)
+                                client.createDraftWithImages(note, selectedUpload?.uploadId, attachments, callback, onProgress = onProgress)
                             }
                         }
                     },
-                    enabled = description.isNotBlank() && !creatingTicket,
+                    enabled = description.isNotBlank() && !creatingTicket &&
+                        (selectedLogDate == null || (dailyLogUploadState == "verified" &&
+                            verifiedLogUpload?.localDate == selectedLogDate)),
                     colors = ButtonDefaults.buttonColors(containerColor = TcAccent, disabledContainerColor = TcSurfaceAlt),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.padding(top = 10.dp).fillMaxWidth().height(52.dp)
@@ -712,8 +1123,18 @@ fun TicketCenterScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("GÖNDERİLİYOR…")
                     } else {
-                        Text("➤  LOG + NOTU GÖNDER", fontWeight = FontWeight.Bold)
+                        Text("TASLAĞI KAYDET", fontWeight = FontWeight.Bold)
                     }
+                }
+                if (selectedLogDate != null) {
+                    val selectedUpload = verifiedLogUpload?.takeIf { it.localDate == selectedLogDate }
+                    Text(
+                        if (selectedUpload != null) "Ticket eki doğrulandı: ${selectedUpload.localDate} · ${selectedUpload.acceptedEvents} olay"
+                        else "Seçilen gün doğrulanmadan taslak kaydedilemez.",
+                        fontSize = 10.sp,
+                        color = if (selectedUpload != null) TcGreen else TcMuted,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
                 }
                 val currentUploadProgress = uploadProgress
                 if (currentUploadProgress != null) {
@@ -748,6 +1169,44 @@ fun TicketCenterScreen(
         }
     }
 
+    fun submitSavedDraft(draft: TicketDraft) {
+        if (processingDraftId != null) return
+        processingDraftId = draft.draft_id
+        actionError = null
+        client.submitDraft(draft.draft_id, object : TicketApiClient.Callback<String> {
+            override fun onSuccess(data: String) {
+                processingDraftId = null
+                ticketSubmitMessage = "Ticket kuyruğa gönderildi."
+                diagnostics.record("ticket_draft_submitted", "INFO",
+                    "Kullanıcı taslağı son gönderimle worker kuyruğuna aldı.",
+                    details = JSONObject().put("draftId", draft.draft_id).put("ticketId", data))
+                refreshDrafts()
+                refreshLists()
+            }
+            override fun onFailure(error: TicketApiException) {
+                processingDraftId = null
+                actionError = error.message
+            }
+        })
+    }
+
+    fun discardSavedDraft(draft: TicketDraft) {
+        if (processingDraftId != null) return
+        processingDraftId = draft.draft_id
+        client.discardDraft(draft.draft_id, object : TicketApiClient.Callback<Unit> {
+            override fun onSuccess(data: Unit) {
+                processingDraftId = null
+                diagnostics.record("ticket_draft_discarded", "INFO", "Ticket taslağı silindi.",
+                    details = JSONObject().put("draftId", draft.draft_id))
+                refreshDrafts()
+            }
+            override fun onFailure(error: TicketApiException) {
+                processingDraftId = null
+                actionError = error.message
+            }
+        })
+    }
+
     fun doReply() {
         val uuid = detail?.ticket?.ticket_id ?: return
         val note = replyNote.trim().takeIf { it.isNotBlank() } ?: "Tiket yeniden başlatıldı."
@@ -778,6 +1237,67 @@ fun TicketCenterScreen(
             }
         })
     }
+
+    @Composable
+    fun SavedDraftsSection() {
+        TicketSection("Kaydedilen taslaklar (${savedDrafts.size})") {
+            if (savedDrafts.isEmpty()) {
+                Text(
+                    if (draftsLoading) "Taslaklar yükleniyor…" else "Kaydedilmiş taslak yok.",
+                    fontSize = 11.sp,
+                    color = TcMuted
+                )
+            } else {
+                savedDrafts.forEach { draft ->
+                    Surface(
+                        color = TcPanel,
+                        shape = RoundedCornerShape(12.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, TcStroke),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 7.dp)
+                    ) {
+                        Column(Modifier.padding(11.dp)) {
+                            Text(draft.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TcInk, maxLines = 2)
+                            Text(draft.note, fontSize = 11.sp, color = TcMuted, maxLines = 3,
+                                modifier = Modifier.padding(top = 3.dp))
+                            val logText = when {
+                                draft.log_upload_id == null -> "Log eklenmedi"
+                                draft.log_verified -> "${draft.log_local_date ?: "Günlük log"} · ${draft.log_event_count} olay · SHA-256 doğrulandı"
+                                else -> "Log doğrulaması eksik"
+                            }
+                            Text(
+                                "$logText · ${draft.image_count} resim",
+                                fontSize = 10.sp,
+                                color = if (draft.log_upload_id != null && !draft.log_verified) TcError else TcMuted,
+                                modifier = Modifier.padding(top = 5.dp)
+                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TextButton(
+                                    onClick = { discardSavedDraft(draft) },
+                                    enabled = processingDraftId == null
+                                ) { Text("SİL", fontSize = 10.sp, color = TcError) }
+                                Spacer(Modifier.width(5.dp))
+                                Button(
+                                    onClick = { submitSavedDraft(draft) },
+                                    enabled = processingDraftId == null &&
+                                        (draft.log_upload_id == null || draft.log_verified),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp)
+                                ) {
+                                    if (processingDraftId == draft.draft_id) {
+                                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = Color.White)
+                                    } else Text("SON GÖNDER", fontSize = 10.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
 
     @Composable
     fun ListScreen() {
@@ -841,6 +1361,8 @@ fun TicketCenterScreen(
             }
             Spacer(Modifier.height(16.dp))
             NewTicketCard()
+            Spacer(Modifier.height(12.dp))
+            SavedDraftsSection()
             Spacer(Modifier.height(18.dp))
             TicketSection("Aktif Ticketler ($activeCount)") {
                 val items = activePage?.items?.filter { TicketStatus.isActive(it.status) } ?: emptyList()

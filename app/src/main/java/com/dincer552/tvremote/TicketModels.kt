@@ -55,6 +55,46 @@ data class TicketDetail(
     val workflow: List<TicketWorkflowStage> = emptyList()
 )
 
+data class TicketDraft(
+    val draft_id: String,
+    val title: String,
+    val note: String,
+    val status: String,
+    val app_version: String?,
+    val log_upload_id: String?,
+    val log_verified: Boolean,
+    val log_local_date: String?,
+    val log_sha256: String?,
+    val log_source_sha256: String?,
+    val log_stored_bytes: Long,
+    val log_uncompressed_bytes: Long,
+    val log_event_count: Long,
+    val image_count: Int,
+    val created_at: String?,
+    val updated_at: String?,
+    val expires_at: String?
+)
+
+fun JSONObject.toTicketDraft(): TicketDraft = TicketDraft(
+    draft_id = optString("draft_id", ""),
+    title = optString("title", "İsimsiz taslak"),
+    note = optString("note", ""),
+    status = optString("status", "draft"),
+    app_version = optStringNull("app_version"),
+    log_upload_id = optStringNull("log_upload_id"),
+    log_verified = optBoolean("log_verified", !optString("log_sha256").isNullOrBlank()),
+    log_local_date = optStringNull("log_local_date"),
+    log_sha256 = optStringNull("log_sha256"),
+    log_source_sha256 = optStringNull("log_source_sha256"),
+    log_stored_bytes = optLong("log_stored_bytes", 0L),
+    log_uncompressed_bytes = optLong("log_uncompressed_bytes", 0L),
+    log_event_count = optLong("log_event_count", 0L),
+    image_count = optInt("image_count", optJSONArray("images")?.length() ?: 0),
+    created_at = optStringNull("created_at"),
+    updated_at = optStringNull("updated_at"),
+    expires_at = optStringNull("expires_at")
+)
+
 data class TicketPage(val items: List<Ticket>, val total: Int)
 
 data class TicketEvents(val items: List<JSONObject>, val next_after: Long)

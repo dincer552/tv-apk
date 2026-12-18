@@ -11,6 +11,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okio.ForwardingSink
 import okio.buffer
 import java.io.ByteArrayOutputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.security.DigestOutputStream
+import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -32,6 +40,15 @@ data class AiGatewaySession(
     val accessToken: String,
     val expiresAt: String,
     val expiresInSeconds: Long
+)
+
+data class VerifiedLogUpload(
+    val uploadId: String,
+    val localDate: String,
+    val compressedBytes: Long,
+    val uncompressedBytes: Long,
+    val acceptedEvents: Long,
+    val sha256: String
 )
 
 class TicketApiClient(
@@ -212,6 +229,230 @@ class TicketApiClient(
         )
     }
 
+    /**
+     * Compresses one selected local day as a streaming GZIP JSONL archive and
+     * transfers it in resumable, device-signed 256 KiB chunks. A failed upload
+     * keeps its deterministic local staging file; retrying the same date and
+     * content resumes the server session using the archive SHA-256 as key.
+     */
+    fun uploadDailyLogArchive(
+        diagnostics: WifiDiagnostics,
+        date: String,
+        callback: Callback<VerifiedLogUpload>,
+        onProgress: ((sentChunks: Int, totalChunks: Int) -> Unit)? = null
+    ) {
+        try {
+            executor.execute {
+                val result = runCatching {
+                    require(Regex("\\d{4}-\\d{2}-\\d{2}").matches(date)) { "Günlük log tarihi geçersiz." }
+                    if (!diagnostics.flushDailyLogs(15_000)) throw TicketApiException("Günlük log yazma kuyruğu tamamlanamadı.")
+
+                    val stagingDir = File(context.filesDir, "log-upload-staging").apply {
+                        if (!exists() && !mkdirs()) throw TicketApiException("Log yükleme alanı oluşturulamadı.")
+                    }
+                    stagingDir.listFiles().orEmpty().filter {
+                        it.isFile && (it.name.endsWith(".jsonl.gz") || it.name.endsWith(".tmp")) &&
+                            System.currentTimeMillis() - it.lastModified() > TimeUnit.HOURS.toMillis(24)
+                    }.forEach { it.delete() }
+                    var temporary: File? = null
+                    try {
+                        // Keep a failed snapshot in app-private storage so a process restart
+                        // resumes the exact same manifest even if more logs arrive that day.
+                        val existingArchive = stagingDir.listFiles().orEmpty()
+                            .filter { it.isFile && it.name.startsWith("$date-") && it.name.endsWith(".jsonl.gz") }
+                            .maxByOrNull { it.lastModified() }
+                        var uncompressedBytes = 0L
+                        val archive: File
+                        val sha256: String
+                        if (existingArchive != null) {
+                            archive = existingArchive
+                            val expectedHash = archive.name.removePrefix("$date-").removeSuffix(".jsonl.gz")
+                            val actualDigest = MessageDigest.getInstance("SHA-256")
+                            FileInputStream(archive).use { input ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    actualDigest.update(buffer, 0, count)
+                                }
+                            }
+                            sha256 = actualDigest.digest().joinToString("") { "%02x".format(it) }
+                            if (expectedHash != sha256) throw TicketApiException("Bekleyen yerel arşivin SHA-256 değeri uyuşmuyor.")
+                            GZIPInputStream(FileInputStream(archive)).use { input ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    uncompressedBytes += count
+                                    if (uncompressedBytes > 10L * 1024 * 1024) throw TicketApiException("Bekleyen arşiv 10 MB sınırını aşıyor.")
+                                }
+                            }
+                        } else {
+                            val generated = File.createTempFile("$date-", ".tmp", stagingDir)
+                            temporary = generated
+                            val digest = MessageDigest.getInstance("SHA-256")
+                            var eventCount = 0
+                            FileOutputStream(generated).use { fileOutput ->
+                                val digestOutput = DigestOutputStream(BufferedOutputStream(fileOutput, 64 * 1024), digest)
+                                GZIPOutputStream(digestOutput, 64 * 1024).use { gzip ->
+                                    diagnostics.readLogDay(date).forEach { line ->
+                                        val bytes = line.toByteArray(Charsets.UTF_8)
+                                        uncompressedBytes += bytes.size + 1L
+                                        if (uncompressedBytes > 10L * 1024 * 1024) {
+                                            throw TicketApiException("Seçilen günlük arşiv 10 MB sınırını aşıyor.")
+                                        }
+                                        gzip.write(bytes)
+                                        gzip.write('\n'.code)
+                                        eventCount++
+                                    }
+                                }
+                            }
+                            if (eventCount == 0) throw TicketApiException("Seçilen tarihte gönderilecek log olayı yok.")
+                            sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                            archive = File(stagingDir, "$date-$sha256.jsonl.gz")
+                            if (archive.exists() && !archive.delete()) throw TicketApiException("Önceki geçici arşiv yenilenemedi.")
+                            if (!generated.renameTo(archive)) throw TicketApiException("Sıkıştırılmış log arşivi kaydedilemedi.")
+                        }
+
+                        val compressedBytes = archive.length()
+                        if (compressedBytes !in 1..(11L * 1024 * 1024)) {
+                            throw TicketApiException("Sıkıştırılmış günlük arşiv 11 MB sınırını aşıyor.")
+                        }
+                        val chunkSize = 256 * 1024
+                        val chunkCount = ((compressedBytes + chunkSize - 1) / chunkSize).toInt()
+                        val manifest = org.json.JSONObject()
+                            .put("upload_key", sha256)
+                            .put("local_date", date)
+                            .put("compressed_size", compressedBytes)
+                            .put("uncompressed_size", uncompressedBytes)
+                            .put("chunk_size", chunkSize)
+                            .put("chunk_count", chunkCount)
+                            .put("sha256", sha256)
+                        val started = executeSignedUploadRequest(
+                            "POST", "/v1/log-uploads", manifest.toString().toByteArray(Charsets.UTF_8),
+                            "application/json; charset=utf-8", mapOf("Idempotency-Key" to sha256)
+                        )
+                        if (started.code !in 200..299) throw httpError(started)
+                        val startJson = org.json.JSONObject(started.body)
+                        val uploadId = startJson.optString("upload_id").takeIf { it.isNotBlank() }
+                            ?: throw TicketApiException("VM yükleme oturum kimliğini döndürmedi.", started.code)
+
+                        val statusResponse = executeSignedUploadRequest("GET", "/v1/log-uploads/$uploadId", ByteArray(0))
+                        if (statusResponse.code != 200) throw httpError(statusResponse)
+                        val statusJson = org.json.JSONObject(statusResponse.body)
+                        val missingArray = statusJson.optJSONArray("missing_chunks")
+                            ?: throw TicketApiException("VM eksik parça listesini döndürmedi.", statusResponse.code)
+                        val missing = (0 until missingArray.length()).map { missingArray.getInt(it) }.toSet()
+                        val total = chunkCount
+                        var sent = total - missing.size
+                        mainHandler.post { onProgress?.invoke(sent, total) }
+
+                        FileInputStream(archive).use { input ->
+                            for (index in 0 until total) {
+                                val expected = minOf(chunkSize.toLong(), compressedBytes - index.toLong() * chunkSize).toInt()
+                                val block = ByteArray(expected)
+                                var offset = 0
+                                while (offset < expected) {
+                                    val read = input.read(block, offset, expected - offset)
+                                    if (read < 0) throw TicketApiException("Yerel arşiv beklenenden önce bitti.")
+                                    offset += read
+                                }
+                                if (index !in missing) continue
+                                val chunkHash = MessageDigest.getInstance("SHA-256").digest(block)
+                                    .joinToString("") { "%02x".format(it) }
+                                var lastError: TicketApiException? = null
+                                for (attempt in 0 until 3) {
+                                    try {
+                                        val response = executeSignedUploadRequest(
+                                            "POST", "/v1/log-uploads/$uploadId/chunks/$index", block,
+                                            "application/octet-stream",
+                                            mapOf("X-Chunk-SHA256" to chunkHash, "Idempotency-Key" to "$sha256-$index")
+                                        )
+                                        if (response.code !in 200..299) {
+                                            val apiError = httpError(response)
+                                            if (response.code in 400..499 && response.code != 429) throw apiError
+                                            lastError = apiError
+                                        } else {
+                                            lastError = null
+                                            break
+                                        }
+                                    } catch (error: TicketApiException) {
+                                        lastError = error
+                                        if (error.httpCode in 400..499 && error.httpCode != 429) throw error
+                                    }
+                                    if (attempt < 2) Thread.sleep(500L * (attempt + 1))
+                                }
+                                if (lastError != null) throw lastError
+                                sent++
+                                mainHandler.post { onProgress?.invoke(sent, total) }
+                            }
+                        }
+
+                        val completed = executeSignedUploadRequest(
+                            "POST", "/v1/log-uploads/$uploadId/complete", "{}".toByteArray(Charsets.UTF_8)
+                        )
+                        if (completed.code !in 200..299) throw httpError(completed)
+                        val verified = org.json.JSONObject(completed.body)
+                        if (!verified.optBoolean("verified", false) || verified.optString("sha256") != sha256) {
+                            throw TicketApiException("VM arşiv hash doğrulamasını onaylamadı.", completed.code)
+                        }
+                        archive.delete()
+                        VerifiedLogUpload(
+                            uploadId = uploadId,
+                            localDate = date,
+                            compressedBytes = compressedBytes,
+                            uncompressedBytes = uncompressedBytes,
+                            acceptedEvents = verified.optLong("accepted_events", 0),
+                            sha256 = sha256
+                        )
+                    } finally {
+                        temporary?.delete()
+                    }
+                }
+                mainHandler.post {
+                    result.fold(callback::onSuccess, { error ->
+                        callback.onFailure(error as? TicketApiException
+                            ?: TicketApiException(error.message ?: "Günlük log yüklemesi başarısız.", cause = error))
+                    })
+                }
+            }
+        } catch (error: Exception) {
+            mainHandler.post { callback.onFailure(TicketApiException(error.message ?: "Yükleme başlatılamadı.", cause = error)) }
+        }
+    }
+
+    /** Executes a signed request synchronously; call only from this client's IO executor. */
+    private fun executeSignedUploadRequest(
+        method: String,
+        path: String,
+        body: ByteArray,
+        contentType: String = "application/json; charset=utf-8",
+        extraHeaders: Map<String, String> = emptyMap()
+    ): TicketHttpResponse {
+        val deviceId = TicketDeviceKeys.registeredDeviceId(context)
+            ?: throw TicketApiException("AI bağlantısı etkin değil. AI erişim parolanızla bağlanın.")
+        val accessToken = TicketDeviceKeys.accessToken(context)
+            ?: throw TicketApiException("AI oturumu bulunamadı. Yeniden bağlanın.")
+        val builder = Request.Builder().url("$TICKET_API_BASE_URL$path").header("Accept", "application/json")
+        val requestBody = if (method == "GET") null else body.toRequestBody(contentType.toMediaType())
+        builder.method(method, requestBody)
+        if (method != "GET") builder.header("Content-Type", contentType)
+        builder.header("Authorization", "Bearer $accessToken")
+        TicketSigner.headers(context, deviceId, method, path, body).forEach { (name, value) -> builder.header(name, value) }
+        extraHeaders.forEach { (name, value) -> builder.header(name, value) }
+        return try {
+            client.newCall(builder.build()).execute().use { response ->
+                val raw = response.body?.bytes() ?: ByteArray(0)
+                val copy = TicketHttpResponse(response.code, response.message, raw.toString(Charsets.UTF_8), raw)
+                if (copy.code == 401 || copy.code == 403) TicketDeviceKeys.markUnregistered(context)
+                copy
+            }
+        } catch (error: Exception) {
+            if (error is TicketApiException) throw error
+            throw networkError(error)
+        }
+    }
+
     data class TicketAttachment(val fileName: String, val contentType: String, val bytes: ByteArray)
 
     fun createTicketWithImages(
@@ -270,6 +511,141 @@ class TicketApiClient(
                     }
                     else -> callback.onFailure(httpError(response))
                 }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun createDraft(
+        note: String,
+        logUploadId: String?,
+        callback: Callback<TicketDraft>,
+        onProgress: ((written: Long, total: Long) -> Unit)? = null
+    ) {
+        val device = org.json.JSONObject()
+            .put("manufacturer", android.os.Build.MANUFACTURER)
+            .put("model", android.os.Build.MODEL)
+            .put("android_version", android.os.Build.VERSION.RELEASE)
+        val root = org.json.JSONObject()
+            .put("note", note)
+            .put("app_version", appVersion())
+            .put("device", device)
+        logUploadId?.takeIf { it.isNotBlank() }?.let { root.put("log_upload_id", it) }
+        call(
+            "POST", "/v1/tickets/drafts", root.toString().toByteArray(Charsets.UTF_8),
+            extraHeaders = mapOf("Idempotency-Key" to UUID.randomUUID().toString()),
+            onProgress = onProgress,
+            onResponse = { response ->
+                if (response.code !in setOf(200, 201)) {
+                    callback.onFailure(httpError(response))
+                } else {
+                    val draft = runCatching {
+                        org.json.JSONObject(response.body).getJSONObject("draft").toTicketDraft()
+                    }.getOrNull()
+                    if (draft == null || draft.draft_id.isBlank()) {
+                        callback.onFailure(TicketApiException("VM taslak kimliğini döndürmedi.", response.code))
+                    } else callback.onSuccess(draft)
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun createDraftWithImages(
+        note: String,
+        logUploadId: String?,
+        attachments: List<TicketAttachment>,
+        callback: Callback<TicketDraft>,
+        onProgress: ((written: Long, total: Long) -> Unit)? = null
+    ) {
+        require(attachments.size in 1..4)
+        val device = org.json.JSONObject()
+            .put("manufacturer", android.os.Build.MANUFACTURER)
+            .put("model", android.os.Build.MODEL)
+            .put("android_version", android.os.Build.VERSION.RELEASE)
+        val boundary = "TvRemoteDraft-${UUID.randomUUID()}"
+        val out = ByteArrayOutputStream()
+        fun part(name: String, value: String) {
+            out.write(("--$boundary\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(("Content-Disposition: form-data; name=\"$name\"\r\n\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(value.toByteArray(Charsets.UTF_8))
+            out.write("\r\n".toByteArray(Charsets.US_ASCII))
+        }
+        part("note", note)
+        part("app_version", appVersion())
+        part("device", device.toString())
+        logUploadId?.takeIf { it.isNotBlank() }?.let { part("log_upload_id", it) }
+        for (attachment in attachments) {
+            out.write(("--$boundary\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(("Content-Disposition: form-data; name=\"image[]\"; filename=\"${attachment.fileName}\"\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(("Content-Type: ${attachment.contentType}\r\n\r\n").toByteArray(Charsets.US_ASCII))
+            out.write(attachment.bytes)
+            out.write("\r\n".toByteArray(Charsets.US_ASCII))
+        }
+        out.write(("--$boundary--\r\n").toByteArray(Charsets.US_ASCII))
+        call(
+            "POST", "/v1/tickets/drafts", out.toByteArray(),
+            contentType = "multipart/form-data; boundary=$boundary",
+            extraHeaders = mapOf("Idempotency-Key" to UUID.randomUUID().toString()),
+            onProgress = onProgress,
+            onResponse = { response ->
+                if (response.code !in setOf(200, 201)) {
+                    callback.onFailure(httpError(response))
+                } else {
+                    val draft = runCatching {
+                        org.json.JSONObject(response.body).getJSONObject("draft").toTicketDraft()
+                    }.getOrNull()
+                    if (draft == null || draft.draft_id.isBlank()) {
+                        callback.onFailure(TicketApiException("VM taslak kimliğini döndürmedi.", response.code))
+                    } else callback.onSuccess(draft)
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun drafts(callback: Callback<List<TicketDraft>>) {
+        call(
+            "GET", "/v1/tickets/drafts", ByteArray(0),
+            onResponse = { response ->
+                if (response.code != 200) callback.onFailure(httpError(response))
+                else {
+                    val result = runCatching {
+                        val items = org.json.JSONObject(response.body).optJSONArray("items") ?: org.json.JSONArray()
+                        (0 until items.length()).mapNotNull { items.optJSONObject(it)?.toTicketDraft() }
+                    }.getOrNull()
+                    if (result == null) callback.onFailure(TicketApiException("VM taslak listesi çözümlenemedi.", response.code))
+                    else callback.onSuccess(result)
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun submitDraft(draftId: String, callback: Callback<String>) {
+        call(
+            "POST", "/v1/tickets/drafts/$draftId/submit", "{}".toByteArray(Charsets.UTF_8),
+            extraHeaders = mapOf("Idempotency-Key" to UUID.randomUUID().toString()),
+            onResponse = { response ->
+                if (response.code !in setOf(200, 201)) callback.onFailure(httpError(response))
+                else {
+                    val ticketId = runCatching {
+                        org.json.JSONObject(response.body).getJSONObject("ticket").optString("ticket_id")
+                    }.getOrNull().orEmpty()
+                    if (ticketId.isBlank()) callback.onFailure(TicketApiException("VM ticket kimliğini döndürmedi.", response.code))
+                    else callback.onSuccess(ticketId)
+                }
+            },
+            onFailure = callback::onFailure
+        )
+    }
+
+    fun discardDraft(draftId: String, callback: Callback<Unit>) {
+        call(
+            "POST", "/v1/tickets/drafts/$draftId/discard", "{}".toByteArray(Charsets.UTF_8),
+            onResponse = { response ->
+                if (response.code == 200) callback.onSuccess(Unit)
+                else callback.onFailure(httpError(response))
             },
             onFailure = callback::onFailure
         )

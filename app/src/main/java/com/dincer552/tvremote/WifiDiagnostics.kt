@@ -15,6 +15,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicLong
+import java.io.File
+import java.util.ArrayDeque
 
 /**
  * Persistent, privacy-conscious diagnostics for Samsung TV Wi-Fi sessions.
@@ -33,12 +35,56 @@ class WifiDiagnostics(
     private val power = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val lock = Any()
-    private val maxEvents = 1200
+    private val maxRecentEvents = 1200
     private val sequence = AtomicLong(0)
+    private val recentCache = ArrayDeque<JSONObject>()
+    private val dailyLogStore = DailyLogStore(File(appContext.filesDir, "daily-logs"))
     private var networkMonitorStarted = false
     private var defaultCallbackRegistered = false
     private var wifiCallbackRegistered = false
     private val lastSignatures = mutableMapOf<String, String>()
+
+    init {
+        // Read and migrate the old preference archive off the main thread.
+        // DailyLogStore queues this task before the app's new events.
+        dailyLogStore.migrateLegacy(
+            loadRecords = {
+                val legacy = JSONArray(prefs.getString(KEY_EVENTS, "[]") ?: "[]")
+                val records = mutableListOf<DailyLogRecord>()
+                for (i in 0 until legacy.length()) {
+                    val event = legacy.optJSONObject(i) ?: continue
+                    val epoch = event.optLong("epochMillis", 0L).takeIf { it > 0L }
+                        ?: runCatching { Instant.parse(event.optString("timestamp")).toEpochMilli() }
+                            .getOrDefault(System.currentTimeMillis())
+                    event.put("epochMillis", epoch)
+                    records += DailyLogRecord(
+                        jsonLine = event.toString(),
+                        epochMillis = epoch,
+                        level = event.optString("level", "INFO")
+                    )
+                }
+                records
+            },
+            onComplete = { result ->
+                result.onSuccess { migratedRecords ->
+                    synchronized(lock) {
+                        val liveEvents = recentCache.toList()
+                        recentCache.clear()
+                        (migratedRecords.mapNotNull { record ->
+                            runCatching { JSONObject(record.jsonLine) }.getOrNull()
+                        } + liveEvents).takeLast(maxRecentEvents).forEach { event ->
+                            recentCache.addLast(JSONObject(event.toString()))
+                        }
+                        val migratedSequence = migratedRecords.maxOfOrNull { record ->
+                            runCatching { JSONObject(record.jsonLine).optLong("sequence", 0L) }.getOrDefault(0L)
+                        } ?: 0L
+                        sequence.updateAndGet { current -> maxOf(current, migratedSequence) }
+                    }
+                    prefs.edit().remove(KEY_EVENTS).apply()
+                }
+            }
+        )
+    }
 
     @Volatile private var wifiNetwork: Network? = null
     @Volatile private var wifiNetworkObserver: ((Boolean) -> Unit)? = null
@@ -199,16 +245,13 @@ class WifiDiagnostics(
         if (safeDetails.length() > 0) item.put("details", safeDetails)
 
         synchronized(lock) {
-            val old = runCatching { JSONArray(prefs.getString(KEY_EVENTS, "[]") ?: "[]") }.getOrDefault(JSONArray())
-            val next = JSONArray()
-            val start = (old.length() - maxEvents + 1).coerceAtLeast(0)
-            for (i in start until old.length()) runCatching { next.put(old.getJSONObject(i)) }
-            next.put(item)
+            if (recentCache.size >= maxRecentEvents) recentCache.removeFirst()
+            recentCache.addLast(JSONObject(item.toString()))
             prefs.edit()
-                .putString(KEY_EVENTS, next.toString())
-                .putLong(KEY_TOTAL_EVENTS, maxOf(prefs.getLong(KEY_TOTAL_EVENTS, 0L), old.length().toLong()) + 1L)
+                .putLong(KEY_TOTAL_EVENTS, prefs.getLong(KEY_TOTAL_EVENTS, 0L) + 1L)
                 .apply()
         }
+        dailyLogStore.append(DailyLogRecord(item.toString(), nowWall, level))
         onChanged()
     }
 
@@ -221,30 +264,35 @@ class WifiDiagnostics(
         record(event, "INFO", message, details = details)
     }
 
-    fun eventCount(): Int = synchronized(lock) {
-        runCatching { JSONArray(prefs.getString(KEY_EVENTS, "[]") ?: "[]").length() }.getOrDefault(0)
-    }
+    fun eventCount(): Int = synchronized(lock) { recentCache.size }
 
     fun recentEvents(limit: Int = 12): List<JSONObject> = synchronized(lock) {
-        val array = runCatching { JSONArray(prefs.getString(KEY_EVENTS, "[]") ?: "[]") }.getOrDefault(JSONArray())
-        val start = (array.length() - limit.coerceAtLeast(1)).coerceAtLeast(0)
-        (start until array.length()).mapNotNull { index ->
-            runCatching { JSONObject(array.getJSONObject(index).toString()) }.getOrNull()
+        recentCache.toList().takeLast(limit.coerceAtLeast(1)).mapNotNull { event ->
+            runCatching { JSONObject(event.toString()) }.getOrNull()
         }.reversed()
     }
 
+    fun availableLogDays(): List<DailyLogDay> = dailyLogStore.listDays()
+
+    fun readLogDay(date: String): Sequence<String> = dailyLogStore.readDayLines(date)
+
+    fun flushDailyLogs(timeoutMillis: Long = 10_000): Boolean = dailyLogStore.awaitIdle(timeoutMillis)
+
     fun clear() {
         synchronized(lock) {
+            recentCache.clear()
             prefs.edit().remove(KEY_EVENTS).putLong(KEY_TOTAL_EVENTS, 0L).apply()
             sequence.set(0)
             lastSignatures.clear()
         }
+        dailyLogStore.clear()
         record("diagnostics_cleared", "INFO", "Kullanıcı tanılama günlüğünü temizledi.")
     }
 
     fun exportJson(tvHost: String?, savedTokenPresent: Boolean, savedTokenRejected: Boolean): String {
-        val events = synchronized(lock) {
-            runCatching { JSONArray(prefs.getString(KEY_EVENTS, "[]") ?: "[]") }.getOrDefault(JSONArray())
+        val events = JSONArray()
+        synchronized(lock) {
+            recentCache.forEach { event -> events.put(JSONObject(event.toString())) }
         }
         val storedTotalBeforeExport = prefs.getLong(KEY_TOTAL_EVENTS, events.length().toLong())
         val totalEventsSinceClear = maxOf(storedTotalBeforeExport, events.length().toLong())
@@ -352,6 +400,8 @@ class WifiDiagnostics(
                 .put("eventsByType", countsByEvent)
                 .put("warningAndErrorCount", failures.length())
                 .put("networkEventCount", wifiTransitions.length())
+                .put("archiveMode", "daily-jsonl")
+                .put("localRetentionDays", 7)
                 .put("sessionCount", sessions.length())
                 .put("detectedPatternCount", findings.length())
                 .put("truncated", totalEventsSinceClear > events.length()))
