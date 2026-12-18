@@ -213,6 +213,7 @@ fun TicketCenterScreen(
     var listError by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<TicketDetail?>(null) }
     var detailLoading by remember { mutableStateOf(false) }
+    var selectedWorkflowStage by remember { mutableStateOf<TicketWorkflowStage?>(null) }
     var ticketEvents by remember { mutableStateOf<TicketEvents?>(null) }
     var replyNote by remember { mutableStateOf("") }
     var replying by remember { mutableStateOf(false) }
@@ -334,6 +335,7 @@ fun TicketCenterScreen(
     }
 
     fun openTicket(ticket: Ticket) {
+        selectedWorkflowStage = null
         detail = TicketDetail(ticket, emptyList(), emptyList(), emptyList())
         ticketEvents = null
         replyNote = ""
@@ -345,7 +347,7 @@ fun TicketCenterScreen(
     LaunchedEffect(screen, detail?.ticket?.ticket_id) {
         if (screen == TcScreen.DETAIL && detail?.ticket?.ticket_id != null) {
             while (true) {
-                kotlinx.coroutines.delay(15000)
+                kotlinx.coroutines.delay(5000)
                 if (!detailLoading) refreshDetail()
             }
         }
@@ -1499,7 +1501,10 @@ fun TicketCenterScreen(
                                 running -> TcBlue.copy(alpha = .12f)
                                 else -> TcSurfaceAlt
                             }
-                            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                                .clickable { selectedWorkflowStage = step }
+                                .padding(vertical = 3.dp, horizontal = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally) {
                                 Box(Modifier.size(30.dp).clip(RoundedCornerShape(50))
                                     .background(stageBackground)
                                     .border(1.dp, if (verified || failed || running) stageColor else TcStroke, RoundedCornerShape(50)),
@@ -1525,9 +1530,34 @@ fun TicketCenterScreen(
                             fontSize = 10.sp, color = TcError, modifier = Modifier.padding(top = 5.dp)
                         )
                     }
-                    Text("Yeşil tik yalnızca sunucunun doğruladığı gerçek commit, CI build, APK imzası ve Release kanıtıyla verilir.",
+                    Text("Ayrıntı ve kanıt için aşamaya dokun. Yeşil tik yalnızca sunucunun doğruladığı gerçek commit, CI build, APK imzası ve Release kanıtıyla verilir.",
                         fontSize = 10.sp, color = TcMuted, modifier = Modifier.padding(top = 8.dp))
                 }
+            }
+            selectedWorkflowStage?.let { stage ->
+                val evidenceText = stage.evidence?.entries
+                    ?.joinToString("\n") { (key, value) -> "$key: $value" }
+                    ?.take(4000)
+                    .orEmpty()
+                AlertDialog(
+                    onDismissRequest = { selectedWorkflowStage = null },
+                    title = { Text(stage.label, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+                    text = {
+                        Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+                            Text("Durum: ${stage.status}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            stage.message?.takeIf { it.isNotBlank() }?.let {
+                                Text(it, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                            }
+                            stage.updated_at?.let {
+                                Text("Güncelleme: $it", fontSize = 10.sp, color = TcMuted, modifier = Modifier.padding(top = 6.dp))
+                            }
+                            Text("Kanıt", fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp))
+                            Text(evidenceText.ifBlank { "Bu aşama için henüz doğrulanmış kanıt yok." },
+                                fontSize = 10.sp, color = TcMuted, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { selectedWorkflowStage = null }) { Text("KAPAT") } }
+                )
             }
             Spacer(Modifier.height(12.dp))
             Surface(color = TcPanel, shape = RoundedCornerShape(18.dp),

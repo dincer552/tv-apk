@@ -1,7 +1,10 @@
 import fcntl, gzip, hashlib, json, os, re, signal, sqlite3, subprocess, sys, time, uuid, shutil, socket, selectors, traceback
 import urllib.request, urllib.error, urllib.parse
 from pathlib import Path
-sys.path.insert(0, "/opt/tv-ticket-agent")
+SERVICE_DIR = Path(__file__).resolve().parent
+if not (SERVICE_DIR / "main.py").is_file():
+ SERVICE_DIR = Path("/opt/tv-ticket-agent")
+sys.path.insert(0, str(SERVICE_DIR))
 from main import add_event, now, redact, db
 import main as ticket_api
 import log_analyzer
@@ -971,14 +974,14 @@ def check_pending_releases():
    jobs=github_json(GITHUB_API+"/actions/runs/"+str(int(run["id"]))+"/jobs?per_page=100").get("jobs",[])
    run_status=str(run.get("status") or "")
    run_result=str(run.get("conclusion") or "")
-   build_state=workflow_step_status(run_status,jobs,"Build and validate TV Remote","Unit tests and APK builds")
+   build_state=workflow_step_status(run_status,jobs,"Build and validate TV Remote","Backend and Android tests and APK builds")
    sign_state=workflow_step_status(run_status,jobs,"Sign and publish TV Remote","Sign APK with persistent TV Remote key")
    publish_ci_state=workflow_step_status(run_status,jobs,"Sign and publish TV Remote","Publish signed release")
    run_evidence={"workflow_run_id":run.get("id"),"run_number":run.get("run_number"),
                  "workflow_run_url":run.get("html_url"),"commit_sha":commit_sha,
                  "event":run.get("event"),"head_branch":run.get("head_branch")}
    build_job=next((x for x in jobs if isinstance(x,dict) and x.get("name")=="Build and validate TV Remote"),{})
-   build_step=next((x for x in (build_job.get("steps") or []) if isinstance(x,dict) and x.get("name")=="Unit tests and APK builds"),{})
+   build_step=next((x for x in (build_job.get("steps") or []) if isinstance(x,dict) and x.get("name")=="Backend and Android tests and APK builds"),{})
    sign_job=next((x for x in jobs if isinstance(x,dict) and x.get("name")=="Sign and publish TV Remote"),{})
    sign_step=next((x for x in (sign_job.get("steps") or []) if isinstance(x,dict) and x.get("name")=="Sign APK with persistent TV Remote key"),{})
    publish_step=next((x for x in (sign_job.get("steps") or []) if isinstance(x,dict) and x.get("name")=="Publish signed release"),{})
@@ -995,7 +998,7 @@ def check_pending_releases():
                       "Build CI adımı: "+build_state+".",build_evidence)
    if build_state=="failed":
     fail_ticket_after_main_build(row["ticket_id"],row["attempt_id"],run,"build",
-                                 "Unit tests and APK builds adımı başarısız oldu.",build_evidence)
+                                 "Backend regresyon testleri veya Android unit test/build adımı başarısız oldu.",build_evidence)
     continue
    if build_state!="verified":
     if build_state=="blocked" and run_status=="completed":

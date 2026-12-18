@@ -783,14 +783,15 @@ class ReleaseMonitorTests(unittest.TestCase):
   self.assertEqual(ticket["status"],"validating")
 
  def test_workflow_step_status_requires_completed_success_job_and_step(self):
+  step_name="Backend and Android tests and APK builds"
   jobs=[{"name":"Build and validate TV Remote","status":"completed","conclusion":"success",
-         "steps":[{"name":"Unit tests and APK builds","status":"completed","conclusion":"success"}]}]
-  self.assertEqual(worker.workflow_step_status("completed",jobs,"Build and validate TV Remote","Unit tests and APK builds"),"verified")
+         "steps":[{"name":step_name,"status":"completed","conclusion":"success"}]}]
+  self.assertEqual(worker.workflow_step_status("completed",jobs,"Build and validate TV Remote",step_name),"verified")
   jobs[0]["steps"][0]["conclusion"]="failure"
-  self.assertEqual(worker.workflow_step_status("completed",jobs,"Build and validate TV Remote","Unit tests and APK builds"),"failed")
+  self.assertEqual(worker.workflow_step_status("completed",jobs,"Build and validate TV Remote",step_name),"failed")
   jobs[0]["steps"][0]["conclusion"]="skipped"
-  self.assertEqual(worker.workflow_step_status("completed",jobs,"Build and validate TV Remote","Unit tests and APK builds"),"blocked")
-  self.assertEqual(worker.workflow_step_status("in_progress",[], "Build and validate TV Remote","Unit tests and APK builds"),"pending")
+  self.assertEqual(worker.workflow_step_status("completed",jobs,"Build and validate TV Remote",step_name),"blocked")
+  self.assertEqual(worker.workflow_step_status("in_progress",[], "Build and validate TV Remote",step_name),"pending")
 
  def test_resolve_ticket_only_after_store_release_is_verified(self):
   info=worker.validate_store_release(self.catalog(),self.release(),160)

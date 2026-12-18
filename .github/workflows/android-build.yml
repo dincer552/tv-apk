@@ -1,10 +1,12 @@
 name: TV Remote Android Build
 on:
-  # Only Android app/build changes should produce a new TV Remote APK.
+  # Any Android or ticket-backend change must produce a fully validated, signed APK.
   pull_request:
     branches: ["main"]
     paths:
       - "app/**"
+      - "backend/**"
+      - ".github/workflows/**"
       - "gradle/**"
       - "gradlew"
       - "gradlew.bat"
@@ -15,6 +17,8 @@ on:
     branches: ["main"]
     paths:
       - "app/**"
+      - "backend/**"
+      - ".github/workflows/**"
       - "gradle/**"
       - "gradlew"
       - "gradlew.bat"
@@ -25,8 +29,8 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Do not cancel an in-progress release when another main commit arrives.
-  group: tv-remote-${{ github.workflow }}-${{ github.run_id }}
+  # Serialize releases per ref so two commits cannot publish out of order.
+  group: tv-remote-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 env:
@@ -43,6 +47,9 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -53,9 +60,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-      - name: Unit tests and APK builds
+      - name: Backend and Android tests and APK builds
         run: |
           set -euo pipefail
+          python -m pip install --disable-pip-version-check -r backend/ticket-agent/requirements.txt
+          (cd backend/ticket-agent && python -m compileall -q . && python -m unittest -v tests.py)
           gradle --no-daemon -PappVersionCode="$APP_VERSION_CODE" -PappVersionName="$APP_VERSION_NAME" testDebugUnitTest assembleDebug assembleRelease
           DEBUG_APK="$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)"
           RELEASE_APK="$(find app/build/outputs/apk/release -name '*.apk' -print -quit)"
