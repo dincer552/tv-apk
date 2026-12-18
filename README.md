@@ -18,14 +18,14 @@ Güncelleme: **18 Aralık 2026**
 | 1. Günlük log motoru | **BİTTİ · YEREL TEST** | Tarih bazlı JSONL, dosya bölme, boyut sınırları ve eski SharedPreferences kayıtlarının arka planda taşınması. |
 | 2. 7 günlük saklama/temizleme | **BİTTİ · YEREL TEST** | Tam 7×24 saatlik olay süzme; uygulama açılışında, yazma sırasında ve WorkManager ile günlük temizlik. 7 günlük sınır ve eski kayıt testi mevcut. |
 | 3. Gün seçimi arayüzü | **BİTTİ · YEREL TEST** | AI Merkezi'nde gün, boyut, olay, hata ve uyarı sayıları; tarih seçimi. Android testleri 9/9 geçti ve debug APK üretildi. |
-| 4. Güvenli parçalı VM yüklemesi | **SIRADA** | GZIP akışı, 256 KiB parçalar, devam ettirme, idempotency ve SHA-256 sunucu doğrulaması. |
+| 4. Güvenli parçalı VM yüklemesi | **BİTTİ · YEREL TEST** | Cihaz imzalı oturum, 256 KiB parçalar, devam/idempotency, GZIP+JSONL kontrolü, parça/arşiv SHA-256 ve sunucu tarafı redaksiyon. Backend 34/34 test; Android 9/9 ve debug APK başarılı. Kod PR/deploy bekliyor. |
 | 5. Ticket taslağı ve son gönderim | **BEKLEMEDE** | Log doğrulanmadan worker kuyruğuna geçiş yok; ticket ve ek metadata ilişkisi. |
 | 6. Worker / AI log analizi | **BEKLEMEDE** | Özet, hata zaman çizelgesi ve ilgili olayların kontrollü bağlamla incelenmesi. |
 | 7. Entegrasyon, yük testi ve yayın | **BEKLEMEDE** | 100.000 olay, ağ kesintisi, uygulama kapanması, bozuk GZIP/hash, bellek, E2E ve onaylı release. |
 
 **Mimari sınır:** Yerel log saklama 7 gündür. VM'ye doğrulanarak yüklenen ticket ekleri yerel temizlikten bağımsızdır; sunucu tarafında ticket saklama politikası geçerlidir. Log seçimi isteğe bağlıdır; seçilmişse doğrulanmadan ticket worker kuyruğa alınmaz.
 
-**Kod/yayın durumu:** Aşamalar 1–3 geliştirme worktree'sinde yerel olarak test edildi. Bu kod değişiklikleri henüz GitHub PR'ına taşınmadı/merge edilmedi; debug APK üretimi release anlamına gelmez. Bu README tablosu yalnızca doğrulanmış ilerlemeyi izler.
+**Kod/yayın durumu:** Aşamalar 1–4 geliştirme worktree'sinde yerel olarak test edildi. Aşama 4 API migration'ı ve uçları henüz üretim VM'ye uygulanmadı; Android debug APK üretimi release anlamına gelmez. Uygulama kodu GitHub PR/merge bekliyor. Telefon üzerinden gerçek VM yüklemesi henüz E2E test edilmedi. Bu README tablosu yalnızca doğrulanmış ilerlemeyi izler.
 
 ## TV Kumanda AI Hata Çözüm Merkezi
 
