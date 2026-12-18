@@ -15,13 +15,15 @@ Güncelleme: **18 Aralık 2026**
 
 | Aşama | Durum | Kısa açıklama |
 |---|---|---|
-| 1. Yerel günlük arşiv | **BİTTİ** | Gün bazlı JSONL, eski kayıtların arka plan geçişi, 7 gün saklama ve boyut sınırları. |
-| 2. Gün seçimi | **BİTTİ** | AI Merkezi'nde tarih seçimi; dosya boyutu, olay, hata ve uyarı sayıları. Android testleri 9/9 geçti; debug APK üretildi. |
+| 1. Yerel günlük arşiv | **BİTTİ · YEREL TEST** | Gün bazlı JSONL, eski kayıtların arka plan geçişi, 7 gün saklama ve boyut sınırları. Kod PR'a taşınmayı bekliyor. |
+| 2. Gün seçimi | **BİTTİ · YEREL TEST** | AI Merkezi'nde tarih seçimi; dosya boyutu, olay, hata ve uyarı sayıları. Android testleri 9/9 geçti; debug APK üretildi. Kod PR'a taşınmayı bekliyor. |
 | 3. Parçalı VM yüklemesi | **SIRADA** | Büyük günlükleri parçalara bölerek güvenli ve tekrar-korumalı gönderme; sunucu alım onayı. |
 | 4. Ticket bağlantısı | **BEKLEMEDE** | Seçilen günlük ile ticket ID ilişkisi; VM onayı sonrası alındı işareti. |
 | 5. Telefon E2E ve yayın | **BEKLEMEDE** | Gerçek cihaz/emülatör, çökme/ANR, yükleme ve onaylı release testleri. |
 
 **Sınır:** Aşama 2 yalnızca günleri listeler ve seçtirir. Seçilen arşivin VM'ye yüklenmesi Aşama 3'te bağlanacaktır.
+
+**Yayın notu:** Bu iki aşamanın uygulama kodu şu anda geliştirme worktree'sinde doğrulandı; henüz GitHub kod PR'ı/merge yapılmadı. `main` dalındaki bu bölüm yalnızca ilerleme takibidir.
 
 ## TV Kumanda AI Hata Çözüm Merkezi
 
