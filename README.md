@@ -9,21 +9,23 @@ Xiaomi/Redmi IR blaster ile Samsung TV için yerel Android kumandası.
 
 Not: Telefonun ConsumerIrManager bileşeni IR vericisidir; TV'den sinyal dinleyemez. Otomatik öğrenme yerine kod/protokol denemesi yapılır.
 
-## Telefon günlük log gönderim planı
+## Telefon günlük log ve AI tanılama altyapısı
 
 Güncelleme: **18 Aralık 2026**
 
 | Aşama | Durum | Kısa açıklama |
 |---|---|---|
-| 1. Yerel günlük arşiv | **BİTTİ · YEREL TEST** | Gün bazlı JSONL, eski kayıtların arka plan geçişi, 7 gün saklama ve boyut sınırları. Kod PR'a taşınmayı bekliyor. |
-| 2. Gün seçimi | **BİTTİ · YEREL TEST** | AI Merkezi'nde tarih seçimi; dosya boyutu, olay, hata ve uyarı sayıları. Android testleri 9/9 geçti; debug APK üretildi. Kod PR'a taşınmayı bekliyor. |
-| 3. Parçalı VM yüklemesi | **SIRADA** | Büyük günlükleri parçalara bölerek güvenli ve tekrar-korumalı gönderme; sunucu alım onayı. |
-| 4. Ticket bağlantısı | **BEKLEMEDE** | Seçilen günlük ile ticket ID ilişkisi; VM onayı sonrası alındı işareti. |
-| 5. Telefon E2E ve yayın | **BEKLEMEDE** | Gerçek cihaz/emülatör, çökme/ANR, yükleme ve onaylı release testleri. |
+| 1. Günlük log motoru | **BİTTİ · YEREL TEST** | Tarih bazlı JSONL, dosya bölme, boyut sınırları ve eski SharedPreferences kayıtlarının arka planda taşınması. |
+| 2. 7 günlük saklama/temizleme | **BİTTİ · YEREL TEST** | Tam 7×24 saatlik olay süzme; uygulama açılışında, yazma sırasında ve WorkManager ile günlük temizlik. 7 günlük sınır ve eski kayıt testi mevcut. |
+| 3. Gün seçimi arayüzü | **BİTTİ · YEREL TEST** | AI Merkezi'nde gün, boyut, olay, hata ve uyarı sayıları; tarih seçimi. Android testleri 9/9 geçti ve debug APK üretildi. |
+| 4. Güvenli parçalı VM yüklemesi | **SIRADA** | GZIP akışı, 256 KiB parçalar, devam ettirme, idempotency ve SHA-256 sunucu doğrulaması. |
+| 5. Ticket taslağı ve son gönderim | **BEKLEMEDE** | Log doğrulanmadan worker kuyruğuna geçiş yok; ticket ve ek metadata ilişkisi. |
+| 6. Worker / AI log analizi | **BEKLEMEDE** | Özet, hata zaman çizelgesi ve ilgili olayların kontrollü bağlamla incelenmesi. |
+| 7. Entegrasyon, yük testi ve yayın | **BEKLEMEDE** | 100.000 olay, ağ kesintisi, uygulama kapanması, bozuk GZIP/hash, bellek, E2E ve onaylı release. |
 
-**Sınır:** Aşama 2 yalnızca günleri listeler ve seçtirir. Seçilen arşivin VM'ye yüklenmesi Aşama 3'te bağlanacaktır.
+**Mimari sınır:** Yerel log saklama 7 gündür. VM'ye doğrulanarak yüklenen ticket ekleri yerel temizlikten bağımsızdır; sunucu tarafında ticket saklama politikası geçerlidir. Log seçimi isteğe bağlıdır; seçilmişse doğrulanmadan ticket worker kuyruğa alınmaz.
 
-**Yayın notu:** Bu iki aşamanın uygulama kodu şu anda geliştirme worktree'sinde doğrulandı; henüz GitHub kod PR'ı/merge yapılmadı. `main` dalındaki bu bölüm yalnızca ilerleme takibidir.
+**Kod/yayın durumu:** Aşamalar 1–3 geliştirme worktree'sinde yerel olarak test edildi. Bu kod değişiklikleri henüz GitHub PR'ına taşınmadı/merge edilmedi; debug APK üretimi release anlamına gelmez. Bu README tablosu yalnızca doğrulanmış ilerlemeyi izler.
 
 ## TV Kumanda AI Hata Çözüm Merkezi
 
