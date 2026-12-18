@@ -19,13 +19,23 @@ Güncelleme: **18 Aralık 2026**
 | 2. 7 günlük saklama/temizleme | **BİTTİ · YEREL TEST** | Tam 7×24 saatlik olay süzme; uygulama açılışında, yazma sırasında ve WorkManager ile günlük temizlik. 7 günlük sınır ve eski kayıt testi mevcut. |
 | 3. Gün seçimi arayüzü | **BİTTİ · YEREL TEST** | AI Merkezi'nde gün, boyut, olay, hata ve uyarı sayıları; tarih seçimi. Android testleri 9/9 geçti ve debug APK üretildi. |
 | 4. Güvenli parçalı VM yüklemesi | **BİTTİ · YEREL TEST** | Cihaz imzalı oturum, 256 KiB parçalar, devam/idempotency, GZIP+JSONL doğrulama, parça/arşiv SHA-256, sunucu redaksiyonu, WorkManager ağ koşulu/otomatik retry ve 24 saatlik yarım oturum temizliği. Backend 35/35; Android 9/9 ve debug APK başarılı. Kod PR/deploy bekliyor. |
-| 5. Ticket taslağı ve son gönderim | **BEKLEMEDE** | Log doğrulanmadan worker kuyruğuna geçiş yok; ticket ve ek metadata ilişkisi. |
+| 5. Ticket taslağı ve son gönderim | **BİTTİ · YEREL TEST** | Ayrı SQLite taslakları, doğrulanmış 256 KiB parçalı günlük log referansı, son gönderimde yeniden SHA-256 kontrolü ve ticket/attempt/event/görsel/log metadata bağlantısı tek transaction'da. Backend 40/40 test; Android unit testleri ve debug APK derlemesi başarılı. |
 | 6. Worker / AI log analizi | **BEKLEMEDE** | Özet, hata zaman çizelgesi ve ilgili olayların kontrollü bağlamla incelenmesi. |
 | 7. Entegrasyon, yük testi ve yayın | **BEKLEMEDE** | 100.000 olay, ağ kesintisi, uygulama kapanması, bozuk GZIP/hash, bellek, E2E ve onaylı release. |
 
 **Mimari sınır:** Yerel log saklama 7 gündür. VM'ye doğrulanarak yüklenen ticket ekleri yerel temizlikten bağımsızdır; sunucu tarafında ticket saklama politikası geçerlidir. Log seçimi isteğe bağlıdır; seçilmişse doğrulanmadan ticket worker kuyruğa alınmaz.
 
-**Kod/yayın durumu:** Aşamalar 1–4 geliştirme worktree'sinde yerel olarak test edildi. Aşama 4 API migration'ı ve uçları henüz üretim VM'ye uygulanmadı; Android debug APK üretimi release anlamına gelmez. Uygulama kodu GitHub PR/merge bekliyor. Telefon üzerinden gerçek VM yüklemesi henüz E2E test edilmedi. Bu README tablosu yalnızca doğrulanmış ilerlemeyi izler.
+**Kod/yayın durumu:** Aşamalar 1–5 geliştirme worktree'sinde yerel olarak test edildi. Aşama 5'in Android/backend kaynak değişiklikleri ve 009–010 migration'ları henüz GitHub main'e aktarılmadı; üretim VM'ye de deploy edilmedi. VM yönetici yetkisi/sudo parolası bulunmadığından üretim servislerine dokunulmadı. Debug APK üretimi imzalı production release değildir. Yeni Android istemcisi, API migration'ları production'a uygulandıktan ve telefon üzerinden E2E test geçtikten sonra yayınlanmalıdır. README'deki BİTTİ durumu kod/test tamamlanmasını, production rollout'u değil, belirtir.
+
+### Aşama 5 — Ticket taslağı ve son gönderim: BİTTİ · YEREL TEST
+
+- Ticket taslağı, worker'ın okuduğu `tickets` kuyruğundan ayrı `ticket_drafts` tablosunda tutulur. Taslak kaydı worker başlatmaz.
+- Günlük log mevcut `/v1/log-uploads` akışıyla 256 KiB parçalar halinde yüklenir. Taslağa yalnızca aynı cihaz için VM tarafından doğrulanmış `upload_id` ve hash/boyut/gün metadata'sı bağlanır; arşiv SQLite BLOB olarak saklanmaz.
+- Son gönderimde VM arşiv dosyasını yeniden okuyup SHA-256 değerini doğrular; ticket, attempt, mesaj, görsel metadata'sı, log eki ve queue event'i tek SQLite transaction'ında oluşturulur. Yalnızca commit sonrasında worker ticket'ı görebilir.
+- Log eklemek isteğe bağlıdır. Seçilen log doğrulanmamışsa taslak kaydı reddedilir; logsuz taslak kaydedilip sonradan gönderilebilir. Taslaklar yedi gün sonra sona erer; gönderilen ticket'a bağlanan VM log eki yerel telefon temizliğinden etkilenmez.
+- Yeni API uçları: `GET/POST /v1/tickets/drafts`, `GET /v1/tickets/drafts/{id}`, `POST /v1/tickets/drafts/{id}/submit`, `POST /v1/tickets/drafts/{id}/discard`. Eski doğrudan `POST /v1/tickets` istemcileri için geriye dönük uyumluluk korunur.
+- Yerel doğrulama: backend regresyonu **40/40 geçti**; Android `testDebugUnitTest` ve `assembleDebug` başarılı. Debug APK üretildi; gerçek telefonda/production VM'de E2E henüz yapılmadı.
+- Production API dağıtımı için backup-first `deploy.sh`, migrations `009_ticket_log_uploads.sql` ve `010_ticket_drafts.sql` ile güncellendi. Script henüz üretimde çalıştırılmadı.
 
 ## TV Kumanda AI Hata Çözüm Merkezi
 
