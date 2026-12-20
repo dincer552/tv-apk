@@ -84,6 +84,7 @@ class SamsungWifiClient(
     @Volatile private var rejectedToken: String? = null
     @Volatile private var retryCount = 0
     @Volatile private var pairingRetryCount = 0
+    @Volatile private var initialPairingRetryCount = 0
     @Volatile private var retryTask: ScheduledFuture<*>? = null
     @Volatile private var wifiRestoreTask: ScheduledFuture<*>? = null
     @Volatile private var handshakeTask: ScheduledFuture<*>? = null
@@ -145,6 +146,7 @@ class SamsungWifiClient(
         if (previousHost != null && previousHost != cleanIp) synchronized(pendingKeyLock) { pendingKeys.clear() }
         retryCount = 0
         pairingRetryCount = 0
+        initialPairingRetryCount = 0
         reconnectPending = false
         connectedAtMs = 0L
         socketOpenedAtMs = 0L
@@ -317,6 +319,7 @@ class SamsungWifiClient(
                                 reconnectPending = false
                                 retryCount = 0
                                 pairingRetryCount = 0
+                                initialPairingRetryCount = 0
                                 val newToken = json.optJSONObject("data")?.optString("token")
                                     ?.takeIf { it.isNotBlank() }
                                     ?: json.optString("token").takeIf { it.isNotBlank() }.orEmpty()
@@ -510,19 +513,11 @@ class SamsungWifiClient(
                             awaitingApproval = false
                             schedulePairingReconnect(generation, "Samsung TV eşleştirme onayı beklenirken kanal kapandı.")
                         } else if (pairingWasPending) {
-                            awaitingApproval = true
-                            publishState(SamsungWifiState.WaitingForApproval)
-                            log("pairing_socket_closed_waiting_user", "WARN",
-                                "İlk eşleştirme soketi kapandı; TV'deki izin bekleniyor. Kayıtlı token olmadığı için otomatik kimlik doğrulama denenmedi.",
-                                host = currentHost, session = generation,
-                                details = JSONObject().put("attemptId", attemptId)
-                                    .put("peerReservedCloseCode1005", t.message.orEmpty().contains("1005")))
+                            scheduleInitialPairingRetry(generation, "İlk eşleştirme sırasında TV izin kanalı kapandı.")
                         } else if (approved) {
                             scheduleReconnect(generation, t.message ?: "Wi-Fi bağlantısı kesildi.")
                         } else {
-                            publishState(SamsungWifiState.Failed(
-                                "Samsung TV bağlantısı kurulamadı. Wi-Fi bağlantısını ve TV ekranındaki eşleştirme iznini kontrol et."
-                            ))
+                            scheduleInitialPairingRetry(generation, t.message ?: "İlk Samsung TV bağlantısı tamamlanamadı.")
                         }
                     }
 
@@ -559,9 +554,11 @@ class SamsungWifiClient(
                         } else if (approved) {
                             scheduleReconnect(generation, "TV bağlantıyı kapattı ($code).")
                         } else if (awaitingApproval) {
-                            publishState(SamsungWifiState.WaitingForApproval)
+                            scheduleInitialPairingRetry(generation, "İlk eşleştirme sırasında TV izin kanalını kapattı ($code).")
+                        } else if (code == 4002) {
+                            publishState(SamsungWifiState.Failed("TV ekranındaki İzin Ver onayı zaman aşımına uğradı. TV'de izin verip yeniden bağlan."))
                         } else {
-                            publishState(SamsungWifiState.Failed("İlk eşleştirme tamamlanmadan TV bağlantıyı kapattı. TV'de İzin Ver seçip yeniden dene."))
+                            scheduleInitialPairingRetry(generation, "İlk eşleştirme sırasında TV bağlantıyı kapattı ($code).")
                         }
                     }
                 })
@@ -659,6 +656,53 @@ class SamsungWifiClient(
                     host = host, session = generation, attempt = scheduledAttempt, tokenPresent = true,
                     details = JSONObject().put("actualStartElapsedMs", SystemClock.elapsedRealtime())
                         .put("delaySeconds", delay).put("wifiAvailable", diagnostics.currentWifiNetwork() != null))
+                attemptConnect(generation)
+            }
+        }, delay.toLong(), TimeUnit.SECONDS)
+    }
+
+    @Synchronized
+    private fun scheduleInitialPairingRetry(generation: Long, reason: String) {
+        if (!isCurrent(generation) || approved || !token.isNullOrBlank()) return
+        if (reconnectPending) return
+        val attempt = initialPairingRetryCount + 1
+        val delay = SamsungConnectionPolicy.initialPairingRetryDelaySeconds(attempt)
+        if (delay == null) {
+            reconnectPending = false
+            connectionInFlight = false
+            awaitingApproval = false
+            log("initial_pairing_retries_exhausted", "ERROR",
+                "İlk TV eşleştirmesi için sınırlı bağlantı denemeleri tamamlandı; token alınmadı. TV açık ve telefon aynı Wi-Fi ağındayken BAĞLAN düğmesine yeniden bas.",
+                host = host, session = generation, attempt = initialPairingRetryCount, tokenPresent = false,
+                details = JSONObject().put("maxAutomaticAttempts", SamsungConnectionPolicy.MAX_INITIAL_PAIRING_RETRIES)
+                    .put("reason", reason).put("wifiAvailable", diagnostics.currentWifiNetwork() != null))
+            publishState(SamsungWifiState.Failed(
+                "Samsung TV ilk bağlantısı kurulamadı. TV açık ve telefon aynı Wi-Fi ağındayken yeniden BAĞLAN'a bas; TV ekranında İzin Ver seç."
+            ))
+            return
+        }
+        initialPairingRetryCount = attempt
+        reconnectPending = true
+        connectionInFlight = false
+        channelConnected = false
+        awaitingApproval = false
+        log("initial_pairing_retry_scheduled", "WARN",
+            "İlk eşleştirme token olmadan güvenli şekilde yeniden deneniyor; TV izni atlanmıyor.",
+            host = host, session = generation, attempt = attempt, tokenPresent = false,
+            details = JSONObject().put("delaySeconds", delay).put("maxAutomaticAttempts", SamsungConnectionPolicy.MAX_INITIAL_PAIRING_RETRIES)
+                .put("reason", reason).put("tokenWillBeSent", false))
+        publishState(SamsungWifiState.Reconnecting(attempt, delay, "İlk TV bağlantısı yeniden deneniyor."))
+        retryTask?.cancel(false)
+        retryTask = scheduler.schedule({
+            reconnectPending = false
+            retryTask = null
+            if (isCurrent(generation) && !approved && token.isNullOrBlank() && !channelConnected) {
+                connectionInFlight = true
+                log("initial_pairing_retry_attempt", "INFO",
+                    "İlk eşleştirme yeniden bağlantı denemesi başladı; token gönderilmiyor.",
+                    host = host, session = generation, attempt = attempt, tokenPresent = false,
+                    details = JSONObject().put("delaySeconds", delay)
+                        .put("wifiAvailable", diagnostics.currentWifiNetwork() != null))
                 attemptConnect(generation)
             }
         }, delay.toLong(), TimeUnit.SECONDS)
