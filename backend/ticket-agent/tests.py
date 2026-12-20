@@ -633,6 +633,14 @@ class WorkerStreamTests(unittest.TestCase):
   self.assertIn(".ticket-attachments/",(workspace/".git"/"info"/"exclude").read_text(encoding="utf-8"))
   self.assertEqual(worker.get_ticket_images(self.tid)[0]["filename"],"screen.png")
 
+ def test_transient_qoder_provider_503_is_marked_retryable_without_storing_raw_error(self):
+  record={"type":"assistant","message":{"content":[{"type":"text","text":"inference.chatCompletions.stream: HTTP 503: {\"error\":{\"message\":\"content safety screening is temporarily unavailable\"}}"}]}}
+  worker.store_stream_line(json.dumps(record),self.tid,self.aid,self.state)
+  self.assertTrue(self.state["retryable_provider_failure"])
+  c=main.db(); rows=[dict(x) for x in c.execute("SELECT type,message,payload_redacted FROM ticket_events WHERE ticket_id=?",(self.tid,))]; c.close()
+  self.assertTrue(any(x["type"]=="qoder_progress" for x in rows))
+  self.assertNotIn("content safety screening",json.dumps(rows).lower())
+
  def test_tool_arguments_and_results_are_not_persisted(self):
   record={"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"echo GITHUB_PAT_EXAMPLE_SUPER_SECRET","timeout":30}}]}}
   worker.store_stream_line(json.dumps(record),self.tid,self.aid,self.state)

@@ -203,10 +203,14 @@ def normalize_stream_record(record):
        out.append({"type":"qoder_final_report","message":"Qoder final report received",
                    "payload":{"status":report.get("status"),"summary":summary,"tests":clean_tests}})
       else:
-       summary=safe_output_text(text,650)
-       if summary.strip():
-        out.append({"type":"qoder_progress","message":summary,
-                    "payload":{"source":"assistant_text"}})
+       if is_retryable_provider_failure(record):
+        out.append({"type":"qoder_progress","message":"Qoder inference sağlayıcısı geçici olarak yanıt vermedi; otomatik yeniden deneme planlanıyor.",
+                    "payload":{"source":"assistant_text","provider_failure":"transient"}})
+       else:
+        summary=safe_output_text(text,650)
+        if summary.strip():
+         out.append({"type":"qoder_progress","message":summary,
+                     "payload":{"source":"assistant_text"}})
     # Deliberately ignore thinking blocks and arbitrary tool input/output content.
  elif kind=="user" and isinstance(message,dict):
   blocks=message.get("content",[])
@@ -242,6 +246,19 @@ def normalize_stream_record(record):
               "payload":{"protocol_version":record.get("protocol_version"),"qodercli_version":record.get("qodercli_version")}})
  return out
 
+def is_retryable_provider_failure(record):
+ """Recognize transient inference-provider failures without persisting raw payloads."""
+ try:
+  raw=json.dumps(record,ensure_ascii=False).lower()
+ except (TypeError,ValueError):
+  return False
+ return (
+  "content safety screening is temporarily unavailable" in raw
+  or re.search(r"\bhttp\s*(?:status\s*)?(?:429|500|502|503|504)\b",raw) is not None
+  or "rate limit exceeded" in raw
+  or "temporarily unavailable" in raw
+ )
+
 def store_stream_line(line, tid, aid, state):
  try:
   record=json.loads(line)
@@ -256,6 +273,8 @@ def store_stream_line(line, tid, aid, state):
    event(tid,aid,"qoder_stream_warning","Qoder returned a non-JSON stream line; raw output was discarded","warning")
   return
  state["records"]+=1
+ if is_retryable_provider_failure(record):
+  state["retryable_provider_failure"]=True
  for item in normalize_stream_record(record):
   if item["type"]=="qoder_final_report":
    payload=item.get("payload",{})
@@ -596,7 +615,7 @@ User notes and diagnostics:
 """
  env={"HOME":"/var/lib/tv-ticket-agent","PATH":"/usr/local/bin:/usr/bin:/bin","LANG":"C.UTF-8","LC_ALL":"C.UTF-8","TMPDIR":"/tmp"}
  qoder_workspace_acl(workspace,True)
- state={"records":0,"malformed":0,"events":0,"tests":[],"final_status":None,"final_summary":"","final_report_saved":False}
+ state={"records":0,"malformed":0,"events":0,"tests":[],"final_status":None,"final_summary":"","final_report_saved":False,"retryable_provider_failure":False}
  proc=None
  try:
   event(tid,aid,"qoder_stream_started","Qoder started with structured stream-json output",
@@ -688,8 +707,27 @@ User notes and diagnostics:
        {"json_records":state["records"],"malformed_records":state["malformed"],
         "progress_events":state["events"],"reported_tests":len(state["tests"])})
  if rc!=0:
+  if state.get("retryable_provider_failure"):
+   c=db()
+   try:
+    c.execute("BEGIN IMMEDIATE")
+    retries=c.execute("SELECT count(*) FROM ticket_events WHERE ticket_id=? AND attempt_id=? AND type='qoder_retry_scheduled'",(tid,aid)).fetchone()[0]
+    if retries<2:
+     retry_number=retries+1
+     c.execute("UPDATE ticket_attempts SET status='queued',started_at=NULL,ended_at=NULL,result=NULL WHERE attempt_id=? AND status='running'",(aid,))
+     c.execute("UPDATE tickets SET status='queued',updated_at=? WHERE ticket_id=? AND status='running'",(now(),tid))
+     add_event(c,tid,"qoder_retry_scheduled","Qoder sağlayıcısı geçici HTTP hatası verdi; görev 20 saniye sonra otomatik yeniden denenecek.",aid,"warning",{"retry":retry_number,"max_retries":2,"reason":"transient_inference_provider_failure"})
+     c.execute("COMMIT")
+     log("Transient Qoder provider failure; scheduled retry %d/2 for %s"%(retry_number,tid[:8]))
+     time.sleep(20)
+     return
+    c.execute("COMMIT")
+   except Exception:
+    if c.in_transaction: c.execute("ROLLBACK")
+    raise
+   finally: c.close()
   event(tid,aid,"qoder_execution_failed","Qoder runner exited with a non-zero status","error",
-        {"exit_code":rc,"json_records":state["records"]})
+        {"exit_code":rc,"json_records":state["records"],"retryable_provider_failure":bool(state.get("retryable_provider_failure"))})
   set_final(tid,aid,"failed","Qoder runner exited with code "+str(rc)+"; raw output was discarded.",
             branch=branch,workspace=str(workspace),exit_code=rc); return
  if state["records"]==0:
