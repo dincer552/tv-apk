@@ -203,6 +203,15 @@ fun TicketCenterScreen(
     var connecting by remember { mutableStateOf(false) }
     var aiPassword by remember { mutableStateOf("") }
     var connectionError by remember { mutableStateOf<String?>(null) }
+    var runtimeLoading by remember { mutableStateOf(false) }
+    var runtimeError by remember { mutableStateOf<String?>(null) }
+    var runtimeWorkerEnabled by remember { mutableStateOf<Boolean?>(null) }
+    var runtimeGatewayConfigured by remember { mutableStateOf<Boolean?>(null) }
+    var qoderLastResult by remember { mutableStateOf("Henüz doğrulanmadı") }
+    var qoderCliVersion by remember { mutableStateOf("Bilinmiyor") }
+    var qoderProvider by remember { mutableStateOf("Sunucu bildirmiyor") }
+    var qoderModel by remember { mutableStateOf("Sunucu bildirmiyor") }
+    var qoderLastResultAt by remember { mutableStateOf<String?>(null) }
     var activePage by remember { mutableStateOf<TicketPage?>(null) }
     var historyPage by remember { mutableStateOf<TicketPage?>(null) }
     var savedDrafts by remember { mutableStateOf<List<TicketDraft>>(emptyList()) }
@@ -276,6 +285,115 @@ fun TicketCenterScreen(
         Pair(page("active"), page("history"))
     }.getOrNull()
 
+    fun refreshRuntimeStatus() {
+        if (!TicketDeviceKeys.isRegistered(context)) return
+        runtimeLoading = true
+        runtimeError = null
+
+        val recentTickets = (activePage?.items.orEmpty() + historyPage?.items.orEmpty())
+            .distinctBy { it.ticket_id }
+            .sortedByDescending { it.updated_at ?: it.created_at ?: "" }
+            .take(5)
+
+        var pending = if (recentTickets.isEmpty()) 1 else 2
+        fun finishPart() {
+            pending -= 1
+            if (pending <= 0) runtimeLoading = false
+        }
+
+        client.serverHealth(object : TicketApiClient.Callback<TicketServerHealth> {
+            override fun onSuccess(data: TicketServerHealth) {
+                runtimeWorkerEnabled = data.workerEnabled
+                runtimeGatewayConfigured = data.aiGatewayConfigured
+                if (!data.ok) runtimeError = "VM sağlık kontrolü hazır yanıt vermedi."
+                finishPart()
+            }
+
+            override fun onFailure(error: TicketApiException) {
+                runtimeWorkerEnabled = null
+                runtimeGatewayConfigured = null
+                runtimeError = error.message
+                finishPart()
+            }
+        })
+
+        if (recentTickets.isEmpty()) {
+            qoderLastResult = "Henüz ticket / Qoder kaydı yok"
+            qoderCliVersion = "Bilinmiyor"
+            qoderProvider = "Sunucu bildirmiyor"
+            qoderModel = "Sunucu bildirmiyor"
+            qoderLastResultAt = null
+            finishPart()
+            return
+        }
+
+        fun inspectRecentTicket(index: Int) {
+            if (index >= recentTickets.size) {
+                qoderLastResult = "Son 5 ticket içinde Qoder çağrısı kaydı yok"
+                qoderCliVersion = "Bilinmiyor"
+                qoderProvider = "Sunucu bildirmiyor"
+                qoderModel = "Sunucu bildirmiyor"
+                qoderLastResultAt = null
+                finishPart()
+                return
+            }
+
+            val ticket = recentTickets[index]
+            client.events(ticket.ticket_id, 0L, 100, object : TicketApiClient.Callback<TicketEvents> {
+                override fun onSuccess(data: TicketEvents) {
+                    val startIndex = data.items.indexOfLast {
+                        it.optString("type") == "qoder_session_started"
+                    }
+                    if (startIndex < 0) {
+                        inspectRecentTicket(index + 1)
+                        return
+                    }
+
+                    val start = data.items[startIndex]
+                    val startPayload = start.optJSONObject("payload_redacted") ?: JSONObject()
+                    fun safeInfo(vararg keys: String): String? {
+                        for (key in keys) {
+                            val value = startPayload.optString(key).trim()
+                            if (value.isNotEmpty() && value != "null" && value != "None") {
+                                return value.take(100)
+                            }
+                        }
+                        return null
+                    }
+
+                    qoderCliVersion = safeInfo("qodercli_version") ?: "Bilinmiyor"
+                    qoderProvider = safeInfo("provider", "provider_name") ?: "Sunucu bildirmiyor"
+                    qoderModel = safeInfo("model_name", "model", "model_id") ?: "Sunucu bildirmiyor"
+
+                    val finished = data.items.drop(startIndex + 1).lastOrNull {
+                        it.optString("type") == "qoder_execution_finished"
+                    }
+                    val runnerError = data.items.drop(startIndex + 1).lastOrNull {
+                        it.optString("type") == "qoder_runner_error"
+                    }
+
+                    qoderLastResultAt = finished?.optString("created_at")?.takeIf { it.isNotBlank() }
+                        ?: start.optString("created_at").takeIf { it.isNotBlank() }
+
+                    qoderLastResult = when {
+                        runnerError != null && finished == null -> "Qoder çalıştırıcısı hata verdi"
+                        finished == null -> "Qoder çalışıyor; sonuç bekleniyor"
+                        (finished.optJSONObject("payload_redacted") ?: JSONObject()).optBoolean("is_error", false) ->
+                            "Son Qoder isteği hata verdi"
+                        else -> "Son Qoder isteğinde model yanıtı alındı"
+                    }
+                    finishPart()
+                }
+
+                override fun onFailure(error: TicketApiException) {
+                    inspectRecentTicket(index + 1)
+                }
+            })
+        }
+
+        inspectRecentTicket(0)
+    }
+
     fun refreshLists() {
         loadingLists = true
         listError = null
@@ -287,6 +405,7 @@ fun TicketCenterScreen(
                         historyPage = history
                         loadingLists = false
                         saveCache(data, history)
+                        refreshRuntimeStatus()
                     }
                     override fun onFailure(error: TicketApiException) {
                         loadingLists = false
@@ -492,16 +611,16 @@ fun TicketCenterScreen(
     }
 
     @Composable
-    fun CountChip(label: String, count: Int, color: Color, onClick: () -> Unit) {
+    fun CountChip(label: String, count: Int, color: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
         Surface(
             color = color.copy(alpha = 0.13f),
             shape = RoundedCornerShape(14.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, color.copy(alpha = 0.55f)),
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+            modifier = modifier.fillMaxWidth().clickable(onClick = onClick)
         ) {
-            Column(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(label, fontSize = 12.sp, color = color, fontWeight = FontWeight.SemiBold)
-                Text(count.toString(), fontSize = 24.sp, color = TcInk, fontWeight = FontWeight.Bold)
+            Column(Modifier.padding(horizontal = 8.dp, vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(label, fontSize = 10.sp, color = color, fontWeight = FontWeight.SemiBold)
+                Text(count.toString(), fontSize = 20.sp, color = TcInk, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -1311,24 +1430,24 @@ fun TicketCenterScreen(
         Column(modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("AI Hata Çözüm Merkezi", fontSize = 21.sp, fontWeight = FontWeight.ExtraBold, color = TcInk)
-                    Text("VM yapay zekâ destekli çözüm sistemi", fontSize = 12.sp, color = TcMuted)
+                    Text("AI Hata Çözüm Merkezi", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = TcInk)
+                    Text("VM yapay zekâ destekli çözüm sistemi", fontSize = 10.sp, color = TcMuted)
                 }
                 Text("⚙", fontSize = 24.sp, color = TcMuted)
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
             Surface(
                 color = TcPanel,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 border = androidx.compose.foundation.BorderStroke(1.dp, if (connected) TcGreen.copy(alpha = .55f) else TcError.copy(alpha = .6f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (connected) "●" else "●", color = if (connected) TcGreen else TcError, fontSize = 22.sp)
-                    Spacer(Modifier.width(10.dp))
+                Row(Modifier.padding(horizontal = 10.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("●", color = if (connected) TcGreen else TcError, fontSize = 16.sp)
+                    Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(if (connected) "AI Bağlantısı Aktif" else "AI bağlantısı kesildi", color = TcInk, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                        Text("VM: hattrick-vm  •  Güvenli cihaz oturumu", color = TcMuted, fontSize = 11.sp)
+                        Text(if (connected) "Cihaz oturumu aktif" else "Cihaz oturumu kapalı", color = TcInk, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("VM: hattrick-vm · Güvenli oturum", color = TcMuted, fontSize = 10.sp)
                     }
                     TextButton(onClick = {
                         client.logoutAi(object : TicketApiClient.Callback<Unit> {
@@ -1343,20 +1462,82 @@ fun TicketCenterScreen(
                                 screen = TcScreen.ENROLLMENT
                             }
                         })
-                    }) { Text("⏻\nBağlantıyı Kes", fontSize = 10.sp, color = TcAccent) }
+                    }) { Text("Bağlantıyı kes", fontSize = 9.sp, color = TcAccent) }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                color = TcPanel,
+                shape = RoundedCornerShape(14.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, TcStroke),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Qoder / Model durumu", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TcInk)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(
+                            onClick = { refreshRuntimeStatus() },
+                            enabled = !runtimeLoading,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            if (runtimeLoading) {
+                                CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                            } else {
+                                Text("YENİLE", fontSize = 9.sp)
+                            }
+                        }
+                    }
+                    Text(
+                        "Worker: " + when (runtimeWorkerEnabled) {
+                            true -> "Çalışıyor"
+                            false -> "Kapalı"
+                            null -> "Bilinmiyor"
+                        } + "  ·  AI Gateway: " + when (runtimeGatewayConfigured) {
+                            true -> "Ayarlı"
+                            false -> "Ayarlı değil"
+                            null -> "Bilinmiyor"
+                        },
+                        fontSize = 10.sp, color = TcMuted
+                    )
+                    Text(
+                        "Qoder API: $qoderLastResult",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            qoderLastResult.contains("yanıtı alındı", true) -> TcGreen
+                            qoderLastResult.contains("hata", true) -> TcError
+                            else -> TcMuted
+                        }
+                    )
+                    Text(
+                        "CLI: $qoderCliVersion  ·  Sağlayıcı: $qoderProvider",
+                        fontSize = 9.sp, color = TcMuted
+                    )
+                    Text("Model: $qoderModel", fontSize = 9.sp, color = TcMuted)
+                    qoderLastResultAt?.let {
+                        Text("Son Qoder olayı: " + it.replace("T", " ").take(19), fontSize = 9.sp, color = TcMuted)
+                    }
+                    runtimeError?.let {
+                        Text("Durum alınamadı: $it", fontSize = 9.sp, color = TcError, maxLines = 2)
+                    }
+                    Text(
+                        "API sonucu son gerçek Qoder çalıştırmasından okunur; AI Gateway ayarı, sağlayıcı API anahtarıyla aynı değildir.",
+                        fontSize = 8.sp, color = TcMuted
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CountChip("Aktif", activeCount, TcBlue) {
+                CountChip("Aktif", activeCount, TcBlue, Modifier.weight(1f)) {
                     ticketListCategory = TicketListCategory.ACTIVE
                     screen = TcScreen.TICKET_LIST
                 }
-                CountChip("Çözüldü", resolvedCount, TcGreen) {
+                CountChip("Çözüldü", resolvedCount, TcGreen, Modifier.weight(1f)) {
                     ticketListCategory = TicketListCategory.RESOLVED
                     screen = TcScreen.TICKET_LIST
                 }
-                CountChip("Cevapsız", unansweredCount, TcError) {
+                CountChip("Cevapsız", unansweredCount, TcError, Modifier.weight(1f)) {
                     ticketListCategory = TicketListCategory.UNANSWERED
                     screen = TcScreen.TICKET_LIST
                 }

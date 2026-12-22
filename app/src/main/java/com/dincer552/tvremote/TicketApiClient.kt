@@ -42,6 +42,12 @@ data class AiGatewaySession(
     val expiresInSeconds: Long
 )
 
+data class TicketServerHealth(
+    val ok: Boolean,
+    val workerEnabled: Boolean,
+    val aiGatewayConfigured: Boolean
+)
+
 data class VerifiedLogUpload(
     val uploadId: String,
     val localDate: String,
@@ -88,6 +94,31 @@ class TicketApiClient(
             isDaemon = true
             start()
         }
+    }
+
+    fun serverHealth(callback: Callback<TicketServerHealth>) {
+        call(
+            "GET", "/v1/health", ByteArray(0), signed = false,
+            onResponse = { response ->
+                if (response.code != 200) {
+                    callback.onFailure(httpError(response))
+                } else {
+                    val json = runCatching { org.json.JSONObject(response.body) }.getOrNull()
+                    if (json == null) {
+                        callback.onFailure(TicketApiException("VM sağlık yanıtı çözümlenemedi.", response.code))
+                    } else {
+                        callback.onSuccess(
+                            TicketServerHealth(
+                                ok = json.optBoolean("ok", false),
+                                workerEnabled = json.optBoolean("worker_enabled", false),
+                                aiGatewayConfigured = json.optBoolean("ai_gateway_configured", false)
+                            )
+                        )
+                    }
+                }
+            },
+            onFailure = callback::onFailure
+        )
     }
 
     fun authenticateAi(password: String, callback: Callback<AiGatewaySession>) {
